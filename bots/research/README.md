@@ -30,7 +30,7 @@ openclaw gateway start
 ## 설치
 
 ```bash
-cd D:\workspace\jarvis\bots\research
+cd E:\workspace\jarvis\bots\research
 pip install -r requirements.txt
 python main.py --init
 ```
@@ -52,7 +52,7 @@ python main.py --usage                         #사용법
 
 ```bash
 # openclaw_skill.yaml을 OpenClaw 스킬 디렉토리에 복사
-cp openclaw_skill.yaml D:\workspace\jarvis\skills\
+cp openclaw_skill.yaml E:\workspace\jarvis\skills\
 ```
 
 또는 OpenClaw에서 직접 shell 명령어로 호출:
@@ -64,7 +64,7 @@ cp openclaw_skill.yaml D:\workspace\jarvis\skills\
 
 ```powershell
 schtasks /create /tn "ResearchBatch" ^
-  /tr "python D:\workspace\jarvis\bots\research\main.py --batch" ^
+  /tr "python E:\workspace\jarvis\bots\research\main.py --batch" ^
   /sc daily /st 08:00 /f
 ```
 

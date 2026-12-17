@@ -22,7 +22,7 @@ version: 3.0.0
 exec 도구는 반드시 아래 JSON 형식으로 호출한다. `command` 키 하나만 사용한다:
 
 ```json
-{"tool":"exec","command":"python D:/workspace/jarvis/bots/research/main.py --summaries"}
+{"tool":"exec","command":"python E:/workspace/jarvis/bots/research/main.py --summaries"}
 ```
 
 - 키 이름은 반드시 `command` 다. `script`, `action`, `cmd` 같은 다른 키를 쓰면 안 된다.
@@ -34,16 +34,16 @@ exec 도구는 반드시 아래 JSON 형식으로 호출한다. `command` 키 �
 
 | 사용자 발화 | command 값 |
 |---|---|
-| "요약", "오늘 요약", "오늘 리서치 요약", "리포트 요약","리포트 목록" | `python D:/workspace/jarvis/bots/research/main.py --summaries` |
-| "오늘 리포트", "오늘 리서치" | `python D:/workspace/jarvis/bots/research/main.py --today` |
-| "통계", "현황", "총 몇건" | `python D:/workspace/jarvis/bots/research/main.py --stats` |
-| "수집된 종목", "종목 목록" | `python D:/workspace/jarvis/bots/research/main.py --list-tickers` |
-| "리포트 목록", "최근 리포트" | `python D:/workspace/jarvis/bots/research/main.py --list-reports` |
-| "신규 커버리지", "새로운 종목" | `python D:/workspace/jarvis/bots/research/main.py --new` |
-| "사용법", "도움말", "명령어" | `python D:/workspace/jarvis/bots/research/main.py --usage` |
-| "[종목명] 조회/리포트/분석" | `python D:/workspace/jarvis/bots/research/main.py --ticker "[종목명]"` |
-| 조건 검색·집계·비교 등 자유 질문 | `python D:/workspace/jarvis/bots/research/main.py --ask "[질문 전체]"` |
-| "크롤링 실행", "지금 수집" | `python D:/workspace/jarvis/bots/research/main.py --batch` |
+| "요약", "오늘 요약", "오늘 리서치 요약", "리포트 요약","리포트 목록" | `python E:/workspace/jarvis/bots/research/main.py --summaries` |
+| "오늘 리포트", "오늘 리서치" | `python E:/workspace/jarvis/bots/research/main.py --today` |
+| "통계", "현황", "총 몇건" | `python E:/workspace/jarvis/bots/research/main.py --stats` |
+| "수집된 종목", "종목 목록" | `python E:/workspace/jarvis/bots/research/main.py --list-tickers` |
+| "리포트 목록", "최근 리포트" | `python E:/workspace/jarvis/bots/research/main.py --list-reports` |
+| "신규 커버리지", "새로운 종목" | `python E:/workspace/jarvis/bots/research/main.py --new` |
+| "사용법", "도움말", "명령어" | `python E:/workspace/jarvis/bots/research/main.py --usage` |
+| "[종목명] 조회/리포트/분석" | `python E:/workspace/jarvis/bots/research/main.py --ticker "[종목명]"` |
+| 조건 검색·집계·비교 등 자유 질문 | `python E:/workspace/jarvis/bots/research/main.py --ask "[질문 전체]"` |
+| "크롤링 실행", "지금 수집" | `python E:/workspace/jarvis/bots/research/main.py --batch` |
 
 ## 동작 절차
 
@@ -55,15 +55,15 @@ exec 도구는 반드시 아래 JSON 형식으로 호출한다. `command` 키 �
 ## 올바른 호출 예시
 
 사용자: "오늘 리서치 요약"
-→ exec 호출: {"tool":"exec","command":"python D:/workspace/jarvis/bots/research/main.py --summaries"}
+→ exec 호출: {"tool":"exec","command":"python E:/workspace/jarvis/bots/research/main.py --summaries"}
 → stdout 전달
 
 사용자: "삼성전자 리포트 조회"
-→ exec 호출: {"tool":"exec","command":"python D:/workspace/jarvis/bots/research/main.py --ticker \"삼성전자\""}
+→ exec 호출: {"tool":"exec","command":"python E:/workspace/jarvis/bots/research/main.py --ticker \"삼성전자\""}
 → stdout 전달
 
 사용자: "목표가 10만원 넘는 종목"
-→ exec 호출: {"tool":"exec","command":"python D:/workspace/jarvis/bots/research/main.py --ask \"목표가 10만원 넘는 종목\""}
+→ exec 호출: {"tool":"exec","command":"python E:/workspace/jarvis/bots/research/main.py --ask \"목표가 10만원 넘는 종목\""}
 → stdout 전달
 
 ## 잘못된 예시 (금지)
