@@ -96,8 +96,18 @@ def summarize_report(pdf_text, category):
     else:
         prompt = prompts["DEFAULT"].format(text=pdf_text, label=label_map.get(category, "분석"))
 
-    result = llm_answer(prompt, temperature=0.3)
-    return _parse_json(result)
+    # 삭제: result = llm_answer(prompt, temperature=0.3)
+    # 삭제: return _parse_json(result)
+    # 추가: JSON 파싱 실패 시 원문을 로그에 남기고 1회 재요청 (모델이 쉼표/따옴표를 틀리는 경우 대응)
+    for attempt, temp in enumerate((0.3, 0.6), start=1):
+        result = llm_answer(prompt, temperature=temp)
+        try:
+            return _parse_json(result)
+        except ValueError as e:
+            logger.warning(f"요약 JSON 파싱 실패 ({attempt}/2회): {e}\n--- LLM 원문 ---\n{(result or '')[:2000]}\n--- 끝 ---")
+            if attempt == 2:
+                raise
+            logger.info("  🔁 요약 재요청")
 
 
 def _parse_json(text):

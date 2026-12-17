@@ -19,6 +19,7 @@ DEFAULT_BOOKS_DIR = r"E:\workspace\book-index\books"
 _SECTION_RE = re.compile(r"^\d{2}-\d{2}_.*\.md$")
 _TOKEN_RE = re.compile(r"[가-힣A-Za-z0-9]+")
 _PAGE_SPLIT_RE = re.compile(r"\n(?=\[p\.)")
+_IMG_RE = re.compile(r"!\[([^\]]*)\]\((images/[^)]+)\)")  # 추가: 본문의 그림 표기 ![캡션](images/파일.png)
 
 # 질문에서 검색에 쓰지 않을 말 / 조사
 _STOP = {"뭐", "무엇", "어떻게", "알려줘", "알려", "설명", "설명해", "대해", "대한", "관련", "내용", "책", "에서",
@@ -113,6 +114,13 @@ def load(force: bool = False):
                 logger.warning(f"절 읽기 실패: {book}/{fn} - {e}")
                 continue
             ix = idx.get(fn, {})
+            # 추가: 절에 연결된 그림 (frontmatter images + 본문 캡션)
+            caps = {m.group(2): m.group(1).strip() for m in _IMG_RE.finditer(body)}
+            imgs = []
+            for rel in (meta.get("images") or []):
+                ap = os.path.join(bdir, str(rel).replace("/", os.sep))
+                if os.path.isfile(ap):
+                    imgs.append({"path": ap, "caption": caps.get(str(rel), os.path.basename(ap))})
             kws = meta.get("keywords") or []
             sections.append({
                 "book": book, "file": fn, "path": os.path.join(bdir, fn),
@@ -121,6 +129,7 @@ def load(force: bool = False):
                 "pages": str(meta.get("pages") or ""),
                 "keywords": " ".join(map(str, kws)) if isinstance(kws, list) else str(kws),
                 "subheads": ix.get("subheads", ""), "desc": ix.get("desc", ""),
+                "images": imgs,
                 "body": body, "ns_body": _ns(body),
             })
     _cache.update(sig=sig, sections=sections, books=books)

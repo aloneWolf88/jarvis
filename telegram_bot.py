@@ -5,7 +5,7 @@ import sys
 import os
 import yaml
 import httpx
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto  # 수정: InputMediaPhoto 추가
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -22,7 +22,9 @@ except Exception as _voice_err:  # 추가: import 실패 시 음성 기능만 �
     logging.getLogger(__name__).warning("[voice] 비활성화: %s", _voice_err)  # 추가
 from program import process  # 추가: process 미import로 인한 NameError 수정
 from router import route  # 추가: 일반 메시지 분류용
-from bots.research.modules.summarizer import llm_answer  # 추가: 일반 대화 → Qwen4(Magnitude)
+from bots.research.modules.summarizer import llm_answer
+from bots.book import bot as book_bot  # 추가: 책 질문 자동 판단
+from bots.vision import chart as chart_vision  # 추가: 차트/이미지 분석  # 추가: 일반 대화 → Qwen4(Magnitude)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -64,6 +66,50 @@ def _split(text: str, size: int = 4000):
         return [text]
     return [text[i:i + size] for i in range(0, len(text), size)]
 
+# 추가: 책 그림 ◀ ▶ 보기 (그림은 LLM 없이 교체만 하므로 즉시 동작)
+_BOOK_IMGS: dict = {}  # 추가: id -> images (봇 재시작 시 소멸)
+_BOOK_SEQ = [0]  # 추가
+
+def _book_markup(bid: int, idx: int, n: int):  # 추가
+    if n <= 1:
+        return None
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("◀", callback_data=f"bk:{bid}:{(idx - 1) % n}"),
+        InlineKeyboardButton(f"{idx + 1}/{n}", callback_data="bk:noop"),
+        InlineKeyboardButton("▶", callback_data=f"bk:{bid}:{(idx + 1) % n}"),
+    ]])
+
+async def _send_book_image(message, images: list):  # 추가
+    if not images:
+        return
+    _BOOK_SEQ[0] += 1
+    bid = _BOOK_SEQ[0]
+    _BOOK_IMGS[bid] = images
+    for old in [k for k in _BOOK_IMGS if k <= bid - 50]:  # 최근 50건만 보관
+        _BOOK_IMGS.pop(old, None)
+    try:
+        with open(images[0]["path"], "rb") as f:
+            await message.reply_photo(f, caption=images[0]["caption"][:1000],
+                                      reply_markup=_book_markup(bid, 0, len(images)))
+    except Exception:
+        logger.exception("[book] 그림 전송 실패")
+
+async def _book_callback(query, data: str):  # 추가
+    if data == "bk:noop":
+        return
+    try:
+        _, bid, idx = data.split(":")
+        images = _BOOK_IMGS.get(int(bid))
+        if not images:
+            await query.message.reply_text("⌛ 만료된 그림입니다. 질문을 다시 보내주세요.")
+            return
+        idx = int(idx) % len(images)
+        with open(images[idx]["path"], "rb") as f:
+            await query.message.edit_media(InputMediaPhoto(f, caption=images[idx]["caption"][:1000]),
+                                           reply_markup=_book_markup(int(bid), idx, len(images)))
+    except Exception:
+        logger.exception("[book] 그림 넘기기 실패")
+
 async def _handle(update: Update, text: str, domain: str):
     if not text:
         await update.message.reply_text("질문/인자를 함께 입력하세요.")
@@ -84,6 +130,19 @@ async def _handle(update: Update, text: str, domain: str):
 
     print(f"[DEBUG] result type: {type(result)}")
     print(f"[DEBUG] result: {result}")
+
+    if isinstance(result, dict) and "images" in result:  # 추가: 책 답변 + 그림 전송
+        for chunk in _split(result["text"]):
+            await update.message.reply_text(chunk)
+        # 삭제(주석): 그림 전부 전송 → ◀ ▶ 버튼으로 한 장씩 보기
+        # for im in result["images"]:
+        #     try:
+        #         with open(im["path"], "rb") as f:
+        #             await update.message.reply_photo(f, caption=im["caption"][:1000])
+        #     except Exception:
+        #         logger.exception("[book] 그림 전송 실패")
+        await _send_book_image(update.message, result["images"])  # 추가
+        return
 
     if isinstance(result, dict) and "buttons" in result:
         text_msg = result["text"]
@@ -112,6 +171,10 @@ async def cmd_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     data = query.data
     logger.info(f"[callback] {data}")
+
+    if data.startswith("bk:"):  # 추가: 책 그림 ◀ ▶
+        await _book_callback(query, data)
+        return
 
     if data.startswith("/research "):
         text = data.replace("/research ", "", 1).strip()
@@ -148,6 +211,30 @@ async def cmd_research(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     text = " ".join(context.args).strip()
     await _handle(update, text, domain="research")
+
+# 추가: 차트/이미지 분석 — 사진(또는 이미지 파일)을 보내면 Qwen4가 분석, 캡션이 있으면 질문으로 사용
+async def handle_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update):
+        return
+    msg = update.message
+    file_obj = msg.photo[-1] if msg.photo else msg.document
+    if not file_obj:
+        return
+    if (file_obj.file_size or 0) > 10 * 1024 * 1024:
+        await msg.reply_text("❌ 이미지가 너무 큽니다 (한도 10MB)")
+        return
+    await msg.reply_text("⏳ 이미지 분석 중... (약 30초)")
+    try:
+        tg_file = await file_obj.get_file()
+        data = bytes(await tg_file.download_as_bytearray())
+        result = await asyncio.to_thread(chart_vision.analyze, data, msg.caption or "")
+    except Exception as e:
+        logger.exception("[image] 처리 오류")
+        await msg.reply_text(f"❌ 처리 중 오류: {e}")
+        return
+    for chunk in _split(result):
+        await msg.reply_text(chunk)
+
 
 # 추가: /book 책 질문
 async def cmd_book(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -256,6 +343,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if routed["domain"] == "book":  # 추가: "책 ..." 질문
         await _handle(update, text, domain="book")
         return
+    # 추가: 접두어 없어도 책 이름이 있거나 책에 나오는 내용이면 책 검색 (리포트 명령어가 아닐 때)
+    if routed["domain"] != "research" and routed["domain"] != "youtube":
+        if await asyncio.to_thread(book_bot.is_book_question, text):
+            await _handle(update, "책 " + text, domain="book")
+            return
     if routed["domain"] == "research":
         # 추가: 일반 문장에 "수집"/"크롤링"이 섞여도 배치가 돌지 않도록, 단독 입력일 때만 실행
         if routed["command"] != "batch" or text in ("수집", "크롤링"):
@@ -334,7 +426,11 @@ async def handle_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_document(buf, filename=buf.name)
 
 def main():
-    app = Application.builder().token(TOKEN).build()
+    # 삭제: app = Application.builder().token(TOKEN).build()
+    # 추가: 기본 타임아웃(5초) 때문에 답변/사진 전송이 TimedOut 나는 문제 완화
+    app = (Application.builder().token(TOKEN)
+           .connect_timeout(15).read_timeout(60).write_timeout(120).pool_timeout(30)
+           .build())
 
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("research", cmd_research))
@@ -342,6 +438,7 @@ def main():
     app.add_handler(CommandHandler("book", cmd_book))  # 추가
     app.add_handler(CallbackQueryHandler(cmd_callback))
 
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, handle_image))  # 추가: 이미지는 먼저 처리
     app.add_handler(MessageHandler(filters.Document.ALL | filters.AUDIO, handle_file))
 
     # 삭제: if OPENCLAW_TOKEN:
