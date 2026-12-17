@@ -37,7 +37,7 @@ def batch1_job():
                 skipped += 1
                 continue
 
-            save_report_batch1({
+            inserted = save_report_batch1({  # 수정: 반환값으로 실제 삽입 여부 확인
                 "category": category,
                 "ticker_name": r.get("ticker_name"),
                 "title": title,
@@ -45,7 +45,11 @@ def batch1_job():
                 "published_date": date,
                 "pdf_url": pdf_url,
             })
-            saved += 1
+            if inserted:
+                saved += 1
+            else:
+                logger.debug(f"  ⏭️  UNIQUE 충돌로 미삽입: {title}")  # 추가: 삽입 안 됐는데 saved로 잘못 집계되던 버그 방지
+                skipped += 1
             time.sleep(0.1)  # 추가: 목록만이라 짧게
 
     logger.info(f"🏁 배치1 완료: 저장 {saved} / 스킵 {skipped}")

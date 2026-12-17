@@ -86,8 +86,16 @@ def is_duplicate(title, security_firm, published_date, pdf_url=None):
     published_date = _normalize_date(published_date)  # 추가: 저장값과 포맷 통일
     conn = get_conn()
     c = conn.cursor()
-    if pdf_url:  # 추가: URL이 리포트별 고유 → 가장 확실한 키
-        c.execute("SELECT COUNT(*) FROM research_report WHERE pdf_url = ?", (pdf_url,))
+    # 수정: pdf_url만 검사하던 분기 → pdf_url + title/firm/date 동시 검사로 변경
+    # 삭제: pdf_url 유무로 둘 중 하나만 보던 기존 if/else
+    #   (DB엔 idx_report_url, idx_report_unique(title,firm,date) 두 UNIQUE 인덱스가 있는데
+    #    여기서 pdf_url만 보면 title/firm/date 충돌을 못 잡아 INSERT OR IGNORE가 조용히 무시됨
+    #    → saved 카운트만 올라가고 실제로는 저장 안 되는 버그의 원인)
+    if pdf_url:
+        c.execute("""
+            SELECT COUNT(*) FROM research_report
+            WHERE pdf_url = ? OR (title = ? AND security_firm = ? AND published_date = ?)
+        """, (pdf_url, title, security_firm, published_date))
     else:
         c.execute("""
             SELECT COUNT(*) FROM research_report
@@ -227,14 +235,16 @@ def save_report_batch1(data: dict):
     conn = get_conn()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     data = {**data, "published_date": _normalize_date(data.get("published_date"))}  # 추가: 저장 전 정규화
-    conn.execute("""
+    cur = conn.execute("""
         INSERT OR IGNORE INTO research_report
             (category, ticker_name, title, security_firm, published_date, pdf_url, status, created_at)
         VALUES
             (:category, :ticker_name, :title, :security_firm, :published_date, :pdf_url, 'collected', :created_at)
     """, {**data, "created_at": now})
     conn.commit()
+    inserted = cur.rowcount > 0  # 추가: UNIQUE 충돌 등으로 미삽입 시 False (rowcount=0)
     conn.close()
+    return inserted  # 수정: 반환값 추가 — 호출부(batch1.py)에서 실제 삽입 여부로 saved 카운트
 
 
 if __name__ == "__main__":

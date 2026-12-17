@@ -8,6 +8,7 @@
 - published_date 폴백 (빈 값이면 당일 날짜로 채움)
 """
 import logging
+import re  # 추가
 import time
 from datetime import datetime
 
@@ -26,43 +27,74 @@ HEADERS = {
 }
 
 
-def _fetch_detail(pdf_url: str) -> str | None:
-    """상세 페이지 HTML 반환"""
+# 삭제: def _fetch_detail(pdf_url: str) -> str | None:
+# 삭제:     """상세 페이지 HTML 반환"""
+# 삭제:     try:
+# 삭제:         resp = requests.get(pdf_url, headers=HEADERS, timeout=10)
+# 삭제:         resp.encoding = "euc-kr"
+# 삭제:         return resp.text
+# 삭제:     except Exception as e:
+# 삭제:         logger.debug(f"HTML 요청 실패: {pdf_url} - {e}")
+# 삭제:         return None
+# 수정: 네이버 개편(stock.naver.com)으로 HTML 파싱 불가 → JSON API 조회로 교체
+DETAIL_API = "https://stock.naver.com/api/stockSecurity/researches/v2/{kind}/{nid}"  # 추가
+
+
+def _fetch_detail(pdf_url: str) -> dict | None:
+    """저장된 pdf_url의 nid로 상세 API 조회 → dict 반환"""
+    m = re.search(r"/(company|industry)_read\.naver\?nid=(\d+)", pdf_url)
+    if not m:
+        logger.warning(f"지원하지 않는 URL 형식: {pdf_url}")
+        return None
     try:
-        resp = requests.get(pdf_url, headers=HEADERS, timeout=10)
-        resp.encoding = "euc-kr"
-        return resp.text
+        resp = requests.get(DETAIL_API.format(kind=m.group(1), nid=m.group(2)),
+                            headers=HEADERS, timeout=10)
+        resp.raise_for_status()
+        return resp.json()
     except Exception as e:
-        logger.debug(f"HTML 요청 실패: {pdf_url} - {e}")
+        logger.warning(f"상세 API 요청 실패: {pdf_url} - {e}")
         return None
 
 
-def _parse_detail(html: str, category: str) -> dict:
-    """상세 페이지 HTML 파싱"""
-    soup = BeautifulSoup(html, "html.parser")
-    result = {}
+# 삭제: def _parse_detail(html: str, category: str) -> dict:
+# 삭제:     """상세 페이지 HTML 파싱"""
+# 삭제:     soup = BeautifulSoup(html, "html.parser")
+# 삭제:     result = {}
 
-    # 공통: 날짜/증권사 (배치1에서 이미 저장되지만 검증용)
-    source = soup.select_one("th.view_sbj p.source")
-    if source:
-        parts = source.get_text("|", strip=True).split("|")
-        result["published_date"] = parts[1].strip() if len(parts) > 1 else None
+# 삭제:     # 공통: 날짜/증권사 (배치1에서 이미 저장되지만 검증용)
+# 삭제:     source = soup.select_one("th.view_sbj p.source")
+# 삭제:     if source:
+# 삭제:         parts = source.get_text("|", strip=True).split("|")
+# 삭제:         result["published_date"] = parts[1].strip() if len(parts) > 1 else None
 
-    # 공통: 본문
-    body = soup.select_one("td.view_cnt")
-    result["body_text"] = body.get_text(strip=True)[:3000] if body else None
+# 삭제:     # 공통: 본문
+# 삭제:     body = soup.select_one("td.view_cnt")
+# 삭제:     result["body_text"] = body.get_text(strip=True)[:3000] if body else None
 
+# 삭제:     if category == "COMPANY":
+# 삭제:         # 목표가
+# 삭제:         price = soup.select_one("div.view_info_1 em.money strong")
+# 삭제:         if price:
+# 삭제:             result["target_price"] = price.text.strip().replace(",", "")
+
+# 삭제:         # 투자의견
+# 삭제:         opinion = soup.select_one("div.view_info_1 em.coment")
+# 삭제:         if opinion:
+# 삭제:             result["investment_opinion"] = opinion.text.strip()
+
+# 삭제:     return result
+def _parse_detail(detail: dict, category: str) -> dict:
+    """상세 API 응답 → 기존 파싱 결과 형식"""
+    body = BeautifulSoup(detail.get("content") or "", "html.parser").get_text("\n", strip=True)
+    result = {
+        "published_date": detail.get("writeDate"),
+        "body_text": body[:3000] or None,
+    }
     if category == "COMPANY":
-        # 목표가
-        price = soup.select_one("div.view_info_1 em.money strong")
-        if price:
-            result["target_price"] = price.text.strip().replace(",", "")
-
-        # 투자의견
-        opinion = soup.select_one("div.view_info_1 em.coment")
-        if opinion:
-            result["investment_opinion"] = opinion.text.strip()
-
+        result["target_price"] = detail.get("goalPrice")
+        result["prev_target_price"] = detail.get("prevGoalPrice")  # 추가: LLM 추출보다 정확
+        result["investment_opinion"] = detail.get("opinionText")
+        result["ticker_code"] = detail.get("itemCode")             # 추가: LLM 오추출(날짜 등) 방지
     return result
 
 
@@ -116,13 +148,14 @@ def _update_report(report_id: int, data: dict):
     except Exception as e:            # 추가: except
         logger.warning(f"DB 업데이트 실패 (ID {report_id}): {e}")
 
-def batch2_job(limit: int = 100):
+# 삭제: def batch2_job(limit: int = 100):
+def batch2_job(limit: int = 50):  # 수정: 100 → 50 (추론 low 적용 시 스케줄러 30분 제한 초과 방지)
     """배치2 메인"""
     logger.info("🚀 배치2 시작 (파싱+요약)")
 
     conn = get_conn()
     rows = conn.execute("""
-        SELECT id, category, title, pdf_url
+        SELECT id, category, ticker_name, title, pdf_url
         FROM research_report
         WHERE status = 'collected'
         AND pdf_url IS NOT NULL
@@ -154,7 +187,7 @@ def batch2_job(limit: int = 100):
         # HTML 요청
         html = _fetch_detail(pdf_url)
         if not html:
-            logger.info("  ⏭️  HTML 요청 실패")
+            logger.info("  ⏭️  상세 API 요청 실패")  # 수정: 문구
             skipped += 1
             continue
 
@@ -167,7 +200,12 @@ def batch2_job(limit: int = 100):
 
         # LLM 요약 (_parse_json 이 raise 할 수 있어 예외 처리)
         try:
-            summary_data = summarize_report(parsed["body_text"], category)
+            # 삭제: summary_data = summarize_report(parsed["body_text"], category)
+            # 추가: 본문이 "동사"로만 표기되면 LLM이 회사명을 지어내므로 종목명·제목을 함께 전달
+            header = f"제목: {title}\n"
+            if row["ticker_name"]:
+                header = f"종목명: {row['ticker_name']}\n" + header
+            summary_data = summarize_report(header + parsed["body_text"], category)
         except Exception as e:
             logger.info(f"  ⏭️  LLM 요약/파싱 실패: {e}")
             failed += 1
@@ -195,9 +233,9 @@ def batch2_job(limit: int = 100):
         # DB 업데이트 (ticker_name 제외 — batch1 크롤링값 보존)
         _update_report(report_id, {
             "published_date": pub_date,
-            "ticker_code": summary_data.get("tickerCode"),
+            "ticker_code": parsed.get("ticker_code") or summary_data.get("tickerCode"),  # 수정: API 값 우선
             "target_price": _to_int(parsed.get("target_price") or summary_data.get("targetPrice")),
-            "prev_target_price": _to_int(summary_data.get("prevTargetPrice")),
+            "prev_target_price": _to_int(parsed.get("prev_target_price") or summary_data.get("prevTargetPrice")),  # 수정: API 값 우선
             "investment_opinion": parsed.get("investment_opinion") or summary_data.get("investmentOpinion"),           
             "summary": summary_val,                            # 추가: 정규화값
             "keywords": keywords_val,                          # 추가: 콤마 결합

@@ -24,6 +24,11 @@ with open(os.path.join(_ROOT, "config.yaml"), encoding="utf-8") as f:
 TOKEN = _cfg["telegram"]["token"]
 CHAT_IDS = [str(x) for x in _cfg["telegram"].get("allow_from", [])]
 
+# 추가: 리포트 알림 스위치 — bots/research/config.yaml 의 notify.enabled (없으면 True = 기존 동작)
+_RESEARCH_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+with open(os.path.join(_RESEARCH_DIR, "config.yaml"), encoding="utf-8") as f:
+    NOTIFY_ENABLED = bool(((yaml.safe_load(f) or {}).get("notify") or {}).get("enabled", True))
+
 
 def _send(text: str) -> bool:
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
@@ -67,6 +72,14 @@ CATEGORY_LABEL = {
 
 def notify_new_reports(done_ids: list = None):
     conn = get_conn()
+
+    # 추가: 알림 꺼짐 → 전송 없이 완료 처리 (다시 켰을 때 밀린 알림이 한꺼번에 나가는 것 방지)
+    if not NOTIFY_ENABLED:
+        cur = conn.execute("UPDATE research_report SET status='notified' WHERE status='analyzed'")
+        conn.commit()
+        conn.close()
+        logger.info(f"🔕 리포트 알림 꺼짐(notify.enabled=false): {cur.rowcount}건 전송 없이 완료 처리")
+        return 0
 
     rows = [dict(r) for r in conn.execute("""  
         SELECT id, category, ticker_name, security_firm, published_date,

@@ -1,5 +1,5 @@
 """
-LLM 요약 모듈 - Ollama (qwen3:8b) 직접 호출
+LLM 요약 모듈 - Magnitude (Qwen4 35B-A3B) 호출, OpenAI 호환 API
 """
 
 import json
@@ -17,6 +17,7 @@ with open(os.path.join(BASE_DIR, "config.yaml"), encoding="utf-8") as f:
 
 # 수정: 클라이언트 초기화를 함수 내부로 이동
 MODEL = config["ollama"]["model"]
+REASONING_EFFORT = config["ollama"].get("reasoning_effort")  # 추가: Qwen4 추론 강도 (없으면 서버 기본값)
 
 def _get_client():
     """지연 초기화"""
@@ -51,6 +52,7 @@ def llm_answer(prompt, temperature=0.7):
             model=MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=temperature,
+            extra_body={"reasoning_effort": REASONING_EFFORT} if REASONING_EFFORT else None,  # 추가
         )
         return resp.choices[0].message.content.strip()
     except Exception as e:

@@ -25,11 +25,13 @@ HEADERS = {
 
 CATEGORIES = {
     "COMPANY":   {
-        "url": "https://finance.naver.com/research/company_list.naver",
+        # 삭제: "url": "https://finance.naver.com/research/company_list.naver",
+        "url": "https://stock.naver.com/api/stockSecurity/researches/v2/company",  # 수정: 네이버 개편 → JSON API
              "label": "종목분석"
              },
     "INDUSTRY":  {
-        "url": "https://finance.naver.com/research/industry_list.naver",
+        # 삭제: "url": "https://finance.naver.com/research/industry_list.naver",
+        "url": "https://stock.naver.com/api/stockSecurity/researches/v2/industry",  # 수정: 네이버 개편 → JSON API
         "label": "산업분석"
         },
     
@@ -37,6 +39,20 @@ CATEGORIES = {
 
 DELAY = config["crawl"]["delay_seconds"]
 MAX_PAGES = config["crawl"]["max_pages"]
+PAGE_SIZE = 30  # 추가: 페이지당 건수 (개편 전 목록과 동일)
+
+
+# 추가: API 항목 → 기존 저장 형식 변환
+def _parse_api_item(item, category_key):
+    """pdf_url은 개편 전 URL 형식 유지 (nid 동일 → 기존 DB와 중복검사 호환)"""
+    nid = item["nid"]
+    return {
+        "ticker_name": item.get("itemName"),  # INDUSTRY는 None (기존과 동일)
+        "title": (item.get("title") or "").strip(),
+        "security_firm": item.get("brokerName"),
+        "published_date": item.get("writeDate"),  # YYYY-MM-DD
+        "pdf_url": f"https://finance.naver.com/research/{category_key.lower()}_read.naver?nid={nid}",
+    }
 
 
 def crawl_category(category_key, pages=None):
@@ -48,24 +64,29 @@ def crawl_category(category_key, pages=None):
 
     reports = []
     for page in range(1, pages + 1):
-        url = f"{cat['url']}?&page={page}"
+        # 삭제: url = f"{cat['url']}?&page={page}"
+        url = f"{cat['url']}?size={PAGE_SIZE}&index={page - 1}"  # 수정: index는 0부터
         logger.info(f"[{cat['label']}] 페이지 {page}")
 
         try:
             resp = requests.get(url, headers=HEADERS, timeout=10)
-            resp.encoding = "euc-kr"
-            soup = BeautifulSoup(resp.text, "html.parser")
-            rows = soup.select("table.type_1 tr")
+            # 삭제: resp.encoding = "euc-kr"
+            # 삭제: soup = BeautifulSoup(resp.text, "html.parser")
+            # 삭제: rows = soup.select("table.type_1 tr")
 
-            for row in rows:
-                cells = row.select("td")
-                if len(cells) < 5:
-                    continue
+            # 삭제: for row in rows:
+            # 삭제:     cells = row.select("td")
+            # 삭제:     if len(cells) < 5:
+            # 삭제:         continue
+            # 삭제:     try:
+            # 삭제:         if category_key == "COMPANY":
+            # 삭제:             r = _parse_company(cells)
+            # 삭제:         else:
+            # 삭제:            r = _parse_general(cells, category_key) 
+            resp.raise_for_status()  # 추가
+            for item in resp.json()["items"]:  # 추가: 응답 형식이 바뀌면 아래 except에서 ERROR 기록
                 try:
-                    if category_key == "COMPANY":
-                        r = _parse_company(cells)
-                    else:
-                       r = _parse_general(cells, category_key) 
+                    r = _parse_api_item(item, category_key)  # 추가
                     if r and r.get("title"):
                         r["category"] = category_key
                         reports.append(r)
@@ -77,6 +98,8 @@ def crawl_category(category_key, pages=None):
             logger.error(f"크롤링 오류: {url} - {e}")
 
     logger.info(f"[{cat['label']}] {len(reports)}건")
+    if not reports:  # 추가: 사이트 개편 시 0건이 조용히 지나가는 문제 방지
+        logger.error(f"[{cat['label']}] 수집 0건 — 네이버 API 변경 여부 확인 필요")
     return reports
 
 
@@ -87,6 +110,7 @@ def _normalize_url(url):
     return re.sub(r"[?&]page=\d+", "", url)
 
 
+# 참고: 아래 _parse_company / _extract_html_content / _parse_general 은 개편 전 HTML용 (현재 미사용)
 def _parse_company(cells):
     ticker_name = cells[0].text.strip() if len(cells) > 0 else None
     a_tag = cells[1].select_one("a") if len(cells) > 1 else None

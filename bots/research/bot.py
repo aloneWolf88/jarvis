@@ -1,5 +1,6 @@
 import os
 import subprocess  
+import sys  # 추가: 현재 실행 중인 venv 파이썬 경로 사용
 
 class ResearchBot:
 
@@ -7,7 +8,8 @@ class ResearchBot:
         BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         
         cmd = [
-            "python",
+            # 삭제: "python",  (시스템 python이 잡혀 venv 패키지를 못 찾음)
+            sys.executable,  # 수정: venv 파이썬으로 실행
             os.path.join(BASE_DIR, "bots", "research", "main.py"),  # 수정: research_bot → bots/research
             *args
         ]
