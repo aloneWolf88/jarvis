@@ -1,4 +1,5 @@
 import asyncio
+import html as _html  # 추가
 import io
 import logging
 import sys
@@ -60,6 +61,25 @@ def is_allowed(update: Update) -> bool:
     if not ALLOWED:
         return True
     return str(update.effective_user.id) in ALLOWED
+
+# 추가: '참고한 절' 줄을 탭하면 복사되는 글자(code)로 표시 (텔레그램은 봇이 입력창에 직접 글자를 넣을 수 없음)
+_SRC_MARK = "📖 참고한 절\n"
+
+async def _reply_with_sources(message, text: str):
+    if _SRC_MARK not in text:
+        for chunk in _split(text):
+            await message.reply_text(chunk)
+        return
+    head, tail = text.split(_SRC_MARK, 1)
+    for chunk in _split(head.strip()) if head.strip() else []:
+        await message.reply_text(chunk)
+    lines = [l.strip().lstrip("•").strip() for l in tail.splitlines() if l.strip()]
+    body = "\n".join(f"• <code>{_html.escape(l)}</code>" for l in lines)
+    try:
+        await message.reply_text("📖 참고한 절 <i>(탭하면 복사)</i>\n" + body, parse_mode="HTML")
+    except Exception:
+        logger.exception("[book] 출처 HTML 전송 실패, 일반 텍스트로 재전송")
+        await message.reply_text(_SRC_MARK + "\n".join("• " + l for l in lines))
 
 def _split(text: str, size: int = 4000):
     if len(text) <= size:
@@ -132,8 +152,8 @@ async def _handle(update: Update, text: str, domain: str):
     print(f"[DEBUG] result: {result}")
 
     if isinstance(result, dict) and "images" in result:  # 추가: 책 답변 + 그림 전송
-        for chunk in _split(result["text"]):
-            await update.message.reply_text(chunk)
+        # 삭제(주석): for chunk in _split(result["text"]): await update.message.reply_text(chunk)
+        await _reply_with_sources(update.message, result["text"])  # 추가
         # 삭제(주석): 그림 전부 전송 → ◀ ▶ 버튼으로 한 장씩 보기
         # for im in result["images"]:
         #     try:
@@ -162,8 +182,8 @@ async def _handle(update: Update, text: str, domain: str):
         for chunk in _split(text_msg):
             await update.message.reply_text(chunk, reply_markup=keyboard)
     else:
-        for chunk in _split(result):
-            await update.message.reply_text(chunk)
+        # 삭제(주석): for chunk in _split(result): await update.message.reply_text(chunk)
+        await _reply_with_sources(update.message, result)  # 추가
 
 async def cmd_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -195,16 +215,55 @@ async def cmd_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for chunk in _split(result):
             await query.message.reply_text(chunk)
 
+# 추가: /help 도움말 (기능별 사용법 + 예시)
+HELP_TEXT = (
+    "🤖 Jarvis 사용법\n"
+    "\n"
+    "💬 일반 대화\n"
+    "  그냥 메시지를 보내면 Qwen4가 답합니다.\n"
+    "  예) 안녕 / 파이썬 리스트 정렬 방법\n"
+    "\n"
+    "📚 책 질문 (투자 서적 6권)\n"
+    "  투자 개념을 물으면 자동으로 책에서 찾아 답합니다.\n"
+    "  예) 안전마진이 뭐야? / N형 패턴이 뭐야\n"
+    "  /book 질문  또는  책 질문  → 항상 책에서 검색\n"
+    "  책 목록  → 등록된 책 보기\n"
+    "  · 답변 아래 그림이 있으면 ◀ ▶ 로 넘겨 봅니다.\n"
+    "  · '참고한 절' 줄을 탭하면 복사됩니다.\n"
+    "\n"
+    "📈 증권사 리포트\n"
+    # 삭제: "  /research 요약  또는  요약 → 최근 리포트 요약\n"
+    # 삭제: "  /research 원전 요약  → 키워드로 필터\n"
+    "  리포트 요약  → 최근 리포트 요약\n"
+    "  원전 리포트 요약  → 키워드로 필터\n"
+    "  삼성전자 리포트  → 종목 리포트 조회\n"
+    "  통계 / 오늘 리포트 / 어제 리포트 / 종목 목록\n"
+    "  수집  → 지금 크롤링+요약 실행\n"
+    "\n"
+    "🖼 차트 분석\n"
+    "  차트 사진을 보내면 분석합니다. 사진 설명(캡션)에 질문을 적으면 그 질문에 맞춰 답합니다.\n"
+    "  예) 사진 + \"지지선과 저항선 알려줘\"\n"
+    "\n"
+    "🎙 음성/파일\n"
+    "  m4a·txt 파일을 보내면 변환/처리합니다.\n"
+    "  /voice <파일 전체경로>  → PC에 있는 파일 처리\n"
+    "\n"
+    "▶ 유튜브 링크는 아직 지원하지 않습니다.\n"
+    "⏱ 책·차트는 20~40초 걸릴 수 있습니다. 숫자·날짜는 원문으로 확인하세요."
+)
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):  # 추가
+    if not is_allowed(update):
+        return
+    await update.message.reply_text(HELP_TEXT)
+
+# 삭제(주석): 기존 /start 의 간략 안내 → /help 와 동일 내용으로 교체
+# async def cmd_start(update, context):
+#     await update.message.reply_text("🤖 Jarvis Bot\n\n[Research]\n/research 요약 — 리포트 요약\n...")
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update):
         return
-    await update.message.reply_text(
-        "🤖 Jarvis Bot\n\n"
-        "[Research]\n"
-        "/research 요약 — 리포트 요약\n"
-        "/research 원전 요약 — 키워드 필터 요약\n"
-        # ... (나머지 메시지 생략)
-    )
+    await update.message.reply_text(HELP_TEXT)
 
 async def cmd_research(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update):
@@ -433,6 +492,7 @@ def main():
            .build())
 
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("help", cmd_help))  # 추가
     app.add_handler(CommandHandler("research", cmd_research))
     app.add_handler(CommandHandler("voice", cmd_voice_local))
     app.add_handler(CommandHandler("book", cmd_book))  # 추가

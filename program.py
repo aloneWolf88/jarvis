@@ -84,8 +84,10 @@ def _research_help():
     return (
         "📖 Research 명령어\n\n"
         "[조회]\n"
-        "/research 요약 — 전체 리포트 요약\n"
-        "/research [키워드] 요약 — 키워드 필터 요약\n"
+        # 삭제: "/research 요약 — 전체 리포트 요약\n"
+        # 삭제: "/research [키워드] 요약 — 키워드 필터 요약\n"
+        "/research 리포트 요약 — 전체 리포트 요약\n"
+        "/research [키워드] 리포트 요약 — 키워드 필터 요약\n"
         "/research 통계 — 전체 통계\n"
         "/research 오늘 리포트 — 오늘 수집분\n"
         "/research 어제 리포트 — 어제 수집분\n"

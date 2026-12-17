@@ -6,10 +6,10 @@
  ㅇ 시스템 속성 > 환경변수에 등록 
     1) happyrich_bot 
    	-  TELEGRAM_CHAT_ID : 7724773647
-   	-  TELEGRAM_TOKEN : 8913086040:AAFUef1Hs201BoBKg7knJVHaofqDyw9W7VI
+   	-  TELEGRAM_TOKEN : <봇 토큰: BotFather 발급값, 저장소에 기록 금지>
      2)nara1_bot
         -  TELEGRAM_CHAT_ID : 7724773647
-   	-  TELEGRAM_TOKEN : 8797994256:AAFgo92W206-CTKPx1K7EII55Axk-tAl7DA
+   	-  TELEGRAM_TOKEN : <봇 토큰: BotFather 발급값, 저장소에 기록 금지>
 
 ㅇ 그룹초대를 했으나,문자 전송이 안될때 >  BotFather에서 Privacy Mode OFF
   1) 텔레그램에서 @BotFather 검색

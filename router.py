@@ -36,10 +36,12 @@ def route(text: str):
     RESEARCH_KEYWORDS = {               # 수정: "--summaries" → "summaries" 등
         "산업분석": "summaries",
         "통계": "stats",
+        "오늘 리포트 요약": "today",      # 추가: 먼저 검사해야 name 에 "요약"이 안 딸려옴
+        "어제 리포트 요약": "yesterday",  # 추가
         "오늘 리포트": "today",
-        "오늘 요약": "today",
+        # 삭제: "오늘 요약": "today",  ("리포트 요약" 표기로 통일)
         "어제 리포트": "yesterday",
-        "어제 요약": "yesterday",
+        # 삭제: "어제 요약": "yesterday",
         "종목 목록": "list_tickers",
         "리포트 목록": "list_reports",
         "신규 종목": "new",
@@ -52,7 +54,8 @@ def route(text: str):
         "수집": "batch",
 
         # 구체적인 "오늘 요약" 등을 먼저 검사한 뒤 일반 키워드 요약 처리
-        "요약": "summaries",
+        # 삭제: "요약": "summaries",  (다른 요약 요청과 구분하려고 "리포트 요약"으로 변경)
+        "리포트 요약": "summaries",  # 추가
 
     }
 
