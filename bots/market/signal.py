@@ -1,0 +1,51 @@
+# -*- coding: utf-8 -*-
+"""batch2: status='collected' 대상 신호 계산 -> market_signal 저장, status='analyzed' 전환
+(design.md 4장)
+"""
+from . import config, db, rules
+
+
+class SignalError(Exception):
+    pass
+
+
+def process(trade_date: str):
+    # 수정: YYYYMMDD로 들어와도 YYYY-MM-DD로 정규화 후 이후 로직 전체에서 일관 사용
+    # (기존 trade_date.replace("/", "-")는 YYYYMMDD -> YYYY-MM-DD 변환을 못 해
+    #  collector.run() 결과를 그대로 넘기면 항상 SignalError가 나던 버그.
+    #  또한 정규화 전 값을 rules.s5_event_day에 넘기면 date.fromisoformat()에서 크래시도 발생했음)
+    trade_date = db.normalize_date(trade_date)
+    market_rows = db.get_recent_market_flow(trade_date, config.STREAK_N + 1)
+    if not market_rows or market_rows[0]["trade_date"] != trade_date:
+        raise SignalError(f"market_flow에 {trade_date} 데이터 없음 (collector 먼저 실행 필요)")
+
+    today_row = market_rows[0]
+
+    s1 = rules.s1_inst_streak(market_rows, n=config.STREAK_N)
+    s2 = rules.s2_foreign_direction(today_row)
+
+    margin_rows = db.get_recent_margin_flow(trade_date, 6)
+    s4 = rules.s4_margin_surge(margin_rows, x=config.MARGIN_SURGE_X)
+
+    s5 = rules.s5_event_day(trade_date)
+
+    verdict = rules.compute_verdict(s1, s2, s4, s5)
+
+    top_stocks = []
+    if verdict == "BUY_BIAS":
+        stock_rows = db.get_stock_flow(trade_date)
+        top_stocks = rules.compute_top_stocks(stock_rows, max_n=config.TOP_STOCKS_MAX)
+
+    detail = {
+        "foreign_net": today_row.get("foreign_net"),
+        "inst_net": today_row.get("inst_net"),
+        "indiv_net": today_row.get("indiv_net"),
+        "prog_arb_net": today_row.get("prog_arb_net"),
+        "prog_nonarb_net": today_row.get("prog_nonarb_net"),
+        "margin_latest": margin_rows[0] if margin_rows else None,
+    }
+
+    db.upsert_market_signal(trade_date, s1, s2, s4, s5, verdict, top_stocks, detail)
+    db.set_market_flow_status(trade_date, "analyzed")
+
+    return {"trade_date": trade_date, "verdict": verdict, "top_stocks": top_stocks}

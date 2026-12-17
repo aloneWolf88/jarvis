@@ -1,0 +1,54 @@
+# -*- coding: utf-8 -*-
+"""batch3: status='analyzed' 대상 브리핑 렌더 + Telegram 전송 -> status='notified'
+(design.md 4장, 9장 검증 정책)
+
+기존 jarvis telegram_bot.py의 전송 함수를 재사용한다고 가정.
+프로젝트의 실제 전송 함수명이 다르면 send_telegram_message import 경로만 교체하면 됨.
+"""
+import json
+
+from . import db, templates
+
+
+class NotifyError(Exception):
+    pass
+
+
+def _compute_margin_wow(margin_rows: list) -> float:
+    """margin_rows: 최신순. 5거래일 전 대비 변화율."""
+    if len(margin_rows) < 6:
+        return 0.0
+    latest, base = margin_rows[0]["margin_balance"], margin_rows[5]["margin_balance"]
+    if not latest or not base:
+        return 0.0
+    return latest / base - 1
+
+
+def build_message(trade_date: str) -> str:
+    trade_date = db.normalize_date(trade_date)  # 추가: 브리핑 문구에 표시되는 날짜 포맷 통일
+    signal_row = db.get_market_signal(trade_date)
+    if not signal_row:
+        raise NotifyError(f"market_signal에 {trade_date} 데이터 없음 (signal.py 먼저 실행 필요)")
+
+    signal_row["top_stocks"] = json.loads(signal_row["top_stocks"] or "[]")
+    detail = json.loads(signal_row["detail"] or "{}")
+
+    margin_rows = db.get_recent_margin_flow(trade_date, 6)
+    margin_row = margin_rows[0] if margin_rows else None
+    margin_wow = _compute_margin_wow(margin_rows)
+
+    try:
+        return templates.render_briefing(trade_date, signal_row, margin_row, detail, margin_wow)
+    except Exception as e:  # 템플릿 렌더 실패 -> 원시 수치 fallback (design.md 9장)
+        return (
+            f"[market 브리핑 렌더 실패 - 원시 데이터]\n{trade_date}\n"
+            f"verdict={signal_row.get('verdict')}\ndetail={detail}\n(error: {e})"
+        )
+
+
+def run(trade_date: str, send_fn):
+    """send_fn(text: str) -> None : 기존 jarvis telegram_bot.py의 전송 함수를 주입받아 사용."""
+    message = build_message(trade_date)
+    send_fn(message)
+    db.set_market_flow_status(trade_date, "notified")
+    return message
