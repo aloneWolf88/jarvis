@@ -20,6 +20,11 @@ def route(text: str):
             "args": {"url": text}       # 수정: "text" → "args": {"url"}
         }
 
+    # 추가: 책 질문 — "/book ..." 또는 "책 ..." (책임·책상 같은 단어와 구분하려고 공백/콜론 필수)
+    m = re.match(r"^(?:/book|책)(?:\s+|\s*[:：]\s*)(.+)$", text)
+    if m:
+        return {"domain": "book", "command": "ask", "args": {"query": m.group(1).strip()}}
+
     if text in ("--help", "?", "help", "도움말", "사용법"):
         return {
             "domain": "research",

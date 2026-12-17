@@ -14,7 +14,15 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
-from bots.voice import bot as voice_bot
+# 수정: 음성(av/faster_whisper) 미탑재·정책차단 환경에서도 봇 구동되도록 선택적 import
+try:
+    from bots.voice import bot as voice_bot
+except Exception as _voice_err:  # 추가: import 실패 시 음성 기능만 비활성화
+    voice_bot = None  # 추가
+    logging.getLogger(__name__).warning("[voice] 비활성화: %s", _voice_err)  # 추가
+from program import process  # 추가: process 미import로 인한 NameError 수정
+from router import route  # 추가: 일반 메시지 분류용
+from bots.research.modules.summarizer import llm_answer  # 추가: 일반 대화 → Qwen4(Magnitude)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -141,13 +149,22 @@ async def cmd_research(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = " ".join(context.args).strip()
     await _handle(update, text, domain="research")
 
+# 추가: /book 책 질문
+async def cmd_book(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update):
+        return
+    text = " ".join(context.args).strip()
+    await _handle(update, text or "도움말", domain="book")
+
+
 async def cmd_voice_local(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update):
         return
     path = " ".join(context.args).strip().strip('"')
     if not path:
         await update.message.reply_text(
-            "사용법: /voice <파일 전체경로>\n예: /voice D:\\90.temp\\20260703공공데이터 등록.m4a"
+            # 수정 전(D: → E:): "사용법: /voice <파일 전체경로>\n예: /voice D:\\90.temp\\20260703공공데이터 등록.m4a"
+            "사용법: /voice <파일 전체경로>\n예: /voice E:\\90.temp\\20260703공공데이터 등록.m4a"
         )
         return
     if not os.path.exists(path):
@@ -158,6 +175,9 @@ async def cmd_voice_local(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"지원하지 않는 형식입니다: {ext}\n(.m4a 또는 .txt만 가능)")
         return
 
+    if ext == ".m4a" and voice_bot is None:  # 추가: 음성 비활성화 환경 가드
+        await update.message.reply_text("⚠️ 음성 기능이 현재 비활성화되어 있습니다. (.txt만 가능)")  # 추가
+        return  # 추가
     await update.message.reply_text("⏳ 로컬 파일 처리 중... (음성은 수 분 소요될 수 있습니다)")
     try:
         if ext == ".m4a":
@@ -182,6 +202,7 @@ async def cmd_voice_local(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buf.name = os.path.basename(result["txt_path"])
         await update.message.reply_document(buf, filename=buf.name)
 
+# 참고: 일반 메시지를 Qwen4로 변경하면서 현재 미사용
 async def ask_openclaw(text: str, session_key: str) -> str:
     if not OPENCLAW_TOKEN:
         raise ValueError("OPENCLAW_TOKEN이 설정되지 않았습니다.")
@@ -208,20 +229,50 @@ async def ask_openclaw(text: str, session_key: str) -> str:
             logger.exception("OpenClaw 응답 파싱 실패")
             raise
 
+# 추가: 일반 대화용 지시문
+CHAT_PROMPT = """너는 텔레그램 비서 Jarvis다. 한국어로 간결하게 답하라. 마크다운 서식은 쓰지 마라.
+인터넷 검색은 할 수 없다. 현재 주가·뉴스·날씨 등 실시간 정보나 모르는 내용은 지어내지 말고 모른다고 답하라.
+
+사용자 메시지: {text}"""
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_allowed(update):
         return
 
     text = update.message.text.strip()
-    session_key = str(update.effective_user.id)
+    # 삭제: session_key = str(update.effective_user.id)
 
-    try:
-        response_text = await ask_openclaw(text, session_key)
-        for chunk in _split(response_text):
-            await update.message.reply_text(chunk)
-    except Exception as e:
-        logger.exception("OpenClaw 호출 실패")
-        await update.message.reply_text("❌ 처리 실패: OpenClaw 응답 없음")
+    # 삭제: try:
+    # 삭제:     response_text = await ask_openclaw(text, session_key)
+    # 삭제:     for chunk in _split(response_text):
+    # 삭제:         await update.message.reply_text(chunk)
+    # 삭제: except Exception as e:
+    # 삭제:     logger.exception("OpenClaw 호출 실패")
+    # 삭제:     await update.message.reply_text("❌ 처리 실패: OpenClaw 응답 없음")
+
+    # 추가: 리포트 관련이면 /research 와 동일 처리
+    routed = route(text)
+    if routed["domain"] == "book":  # 추가: "책 ..." 질문
+        await _handle(update, text, domain="book")
+        return
+    if routed["domain"] == "research":
+        # 추가: 일반 문장에 "수집"/"크롤링"이 섞여도 배치가 돌지 않도록, 단독 입력일 때만 실행
+        if routed["command"] != "batch" or text in ("수집", "크롤링"):
+            await _handle(update, text, domain="research")
+            return
+    elif routed["domain"] == "youtube":
+        await update.message.reply_text("유튜브 요약은 아직 지원하지 않습니다.")
+        return
+
+    # 추가: 그 외 일반 대화 → Qwen4
+    logger.info(f"[chat] 입력: {text}")
+    await update.message.reply_text("⏳ 답변 작성 중...")
+    answer = await asyncio.to_thread(llm_answer, CHAT_PROMPT.format(text=text))
+    if not answer:  # llm_answer는 실패 시 "" 반환
+        answer = "❌ Qwen4 응답 없음 (Magnitude 실행 여부를 확인하세요)"
+    for chunk in _split(answer):
+        await update.message.reply_text(chunk)
 
 VOICE_DATA_DIR = os.path.join(BASE_DIR, config["voice"]["data_dir"])
 os.makedirs(VOICE_DATA_DIR, exist_ok=True)
@@ -246,6 +297,10 @@ async def handle_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if file_obj.file_size > MAX_FILE_MB * 1024 * 1024:
         await msg.reply_text(f"❌ 파일이 너무 큽니다 (한도 {MAX_FILE_MB}MB)")
         return
+
+    if ext == ".m4a" and voice_bot is None:  # 추가: 음성 비활성화 환경 가드
+        await msg.reply_text("⚠️ 음성 기능이 현재 비활성화되어 있습니다. (.txt만 가능)")  # 추가
+        return  # 추가
 
     await msg.reply_text("⏳ 파일 처리 중... (음성은 수 분 소요될 수 있습니다)")
 
@@ -284,12 +339,13 @@ def main():
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("research", cmd_research))
     app.add_handler(CommandHandler("voice", cmd_voice_local))
+    app.add_handler(CommandHandler("book", cmd_book))  # 추가
     app.add_handler(CallbackQueryHandler(cmd_callback))
 
     app.add_handler(MessageHandler(filters.Document.ALL | filters.AUDIO, handle_file))
 
-    if OPENCLAW_TOKEN:
-        app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    # 삭제: if OPENCLAW_TOKEN:
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))  # 수정: 항상 등록
 
     logger.info("✅ Jarvis Bot 시작 (폴링)")
     app.run_polling(allowed_updates=Update.ALL_TYPES)

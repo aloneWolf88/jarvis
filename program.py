@@ -2,7 +2,7 @@ from router import route
 from bots.research.bot import ResearchBot
 
 
-from main import cmd_today, cmd_yesterday
+# 삭제: from bots.research.main import cmd_today, cmd_yesterday (main.py는 subprocess 전용 스크립트라 직접 import 시 modules 경로 오류 발생)
 research = ResearchBot()
 
 
@@ -32,11 +32,11 @@ def process(text, domain=None):
         elif command == "stats":
             return research.stats()
 
-        elif command == "today":            
-            return cmd_today()  
+        elif command == "today":
+            return research.today()  # 수정: cmd_today() → research.today() (subprocess 호출 방식으로 통일)
 
         elif command == "yesterday":
-            return cmd_yesterday()
+            return research.yesterday()  # 수정: cmd_yesterday() → research.yesterday()
 
         elif command == "list_tickers":
             return research.list_tickers()
@@ -62,6 +62,11 @@ def process(text, domain=None):
             return research.lookup(args.get("query"))            
         elif command == "help":
             return _research_help()    
+
+    # 추가: book domain — 책(book-index) 질문
+    if routed_domain == "book":
+        from bots.book import bot as book_bot
+        return book_bot.ask(args.get("query") or text)
 
     # 추가: youtube domain (나중에 youtube_bot 구현 후 활성화)
     # elif routed_domain == "youtube":

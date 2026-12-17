@@ -13,3 +13,7 @@ voice:
   data_dir: "data/voice"     # 다운로드/결과 저장 폴더
   max_file_mb: 20            # 텔레그램 봇 다운로드 한도
   max_summary_chars: 12000   # 요약 입력 최대 글자수
+
+# 추가: 책 질문(book) — book-index 변환 결과 폴더 (읽기 전용)
+book:
+  dir: "E:\\workspace\\book-index\\books"
