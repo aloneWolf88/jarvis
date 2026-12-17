@@ -7,7 +7,11 @@ import time
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN', '')
 if not TELEGRAM_TOKEN:
     raise SystemExit('환경변수 TELEGRAM_TOKEN 이 설정되지 않았습니다.')
-CHAT_ID = 7724773647
+# 삭제: 하드코딩 CHAT_ID 제거
+# 수정: 환경변수 TELEGRAM_CHAT_ID 에서 읽음
+CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID', '')
+if not CHAT_ID:
+    raise SystemExit('환경변수 TELEGRAM_CHAT_ID 가 설정되지 않았습니다.')
 ALERT_MESSAGE = "[Dev_드론정보포털] 긴급확인요망"
 NORMAL_MESSAGE = "이상무"
 
