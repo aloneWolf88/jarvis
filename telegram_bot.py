@@ -6,13 +6,14 @@ import sys
 import os
 import yaml
 import httpx
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto  # 수정: InputMediaPhoto 추가
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, ReplyParameters  # 수정: InputMediaPhoto 추가
 from telegram.ext import (
     Application,
     CommandHandler,
     CallbackQueryHandler,
     ContextTypes,
     MessageHandler,
+    MessageReactionHandler,  # 추가: 이모지 반응으로 북마크
     filters,
 )
 # 수정: 음성(av/faster_whisper) 미탑재·정책차단 환경에서도 봇 구동되도록 선택적 import
@@ -25,6 +26,7 @@ from program import process  # 추가: process 미import로 인한 NameError 수
 from router import route  # 추가: 일반 메시지 분류용
 from bots.research.modules.summarizer import llm_answer
 from bots.book import bot as book_bot  # 추가: 책 질문 자동 판단
+from bots.bookmark import store as bm_store  # 추가: 북마크
 from bots.vision import chart as chart_vision  # 추가: 차트/이미지 분석  # 추가: 일반 대화 → Qwen4(Magnitude)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -65,21 +67,24 @@ def is_allowed(update: Update) -> bool:
 # 추가: '참고한 절' 줄을 탭하면 복사되는 글자(code)로 표시 (텔레그램은 봇이 입력창에 직접 글자를 넣을 수 없음)
 _SRC_MARK = "📖 참고한 절\n"
 
-async def _reply_with_sources(message, text: str):
+async def _reply_with_sources(message, text: str, markup=None):  # 수정: markup 추가, 보낸 메시지 목록 반환
+    sent = []
     if _SRC_MARK not in text:
-        for chunk in _split(text):
-            await message.reply_text(chunk)
-        return
+        chunks = _split(text)
+        for i, chunk in enumerate(chunks):
+            sent.append(await message.reply_text(chunk, reply_markup=markup if i == len(chunks) - 1 else None))
+        return sent
     head, tail = text.split(_SRC_MARK, 1)
     for chunk in _split(head.strip()) if head.strip() else []:
-        await message.reply_text(chunk)
+        sent.append(await message.reply_text(chunk))
     lines = [l.strip().lstrip("•").strip() for l in tail.splitlines() if l.strip()]
     body = "\n".join(f"• <code>{_html.escape(l)}</code>" for l in lines)
     try:
-        await message.reply_text("📖 참고한 절 <i>(탭하면 복사)</i>\n" + body, parse_mode="HTML")
+        sent.append(await message.reply_text("📖 참고한 절 <i>(탭하면 복사)</i>\n" + body, parse_mode="HTML", reply_markup=markup))
     except Exception:
         logger.exception("[book] 출처 HTML 전송 실패, 일반 텍스트로 재전송")
-        await message.reply_text(_SRC_MARK + "\n".join("• " + l for l in lines))
+        sent.append(await message.reply_text(_SRC_MARK + "\n".join("• " + l for l in lines), reply_markup=markup))
+    return sent
 
 def _split(text: str, size: int = 4000):
     if len(text) <= size:
@@ -109,8 +114,8 @@ async def _send_book_image(message, images: list):  # 추가
         _BOOK_IMGS.pop(old, None)
     try:
         with open(images[0]["path"], "rb") as f:
-            await message.reply_photo(f, caption=images[0]["caption"][:1000],
-                                      reply_markup=_book_markup(bid, 0, len(images)))
+            return await message.reply_photo(f, caption=images[0]["caption"][:1000],
+                                             reply_markup=_book_markup(bid, 0, len(images)))  # 수정: 메시지 반환
     except Exception:
         logger.exception("[book] 그림 전송 실패")
 
@@ -129,6 +134,147 @@ async def _book_callback(query, data: str):  # 추가
                                            reply_markup=_book_markup(int(bid), idx, len(images)))
     except Exception:
         logger.exception("[book] 그림 넘기기 실패")
+
+# 추가: 북마크 (⭐ 저장 / 목록 / 열기 / 삭제) — 저장은 bots/bookmark/store.py (data/bookmarks.db)
+_BM_PENDING: dict = {}  # 추가: pid -> 저장 대기 중인 답변 (봇 재시작 시 소멸)
+_BM_SEQ = [0]  # 추가
+_BM_PAGE = 8  # 추가: 목록 한 페이지 항목 수
+_BM_ICON = {"book": "📖", "research": "📈"}  # 추가
+
+BM_REACTION = "👍"  # 추가: 이 이모지 반응을 달면 북마크 저장
+BM_BUTTON = False  # 추가: True 면 답변 아래 ⭐ 저장/📚 목록 버튼도 표시 (기본은 이모지 반응으로 저장)
+_BM_BY_MSG: dict = {}  # 추가: (chat_id, message_id) -> pid  (반응이 달린 메시지 → 저장 대기 답변)
+
+def _bm_new_pending(user_id, kind: str, title: str, body: str, images=None) -> int:  # 추가
+    _BM_SEQ[0] += 1
+    pid = _BM_SEQ[0]
+    _BM_PENDING[pid] = {"user": str(user_id), "kind": kind, "title": title, "body": body, "images": images or []}
+    for old in [k for k in _BM_PENDING if k <= pid - 100]:  # 최근 100건만 보관
+        _BM_PENDING.pop(old, None)
+    return pid
+
+def _bm_markup(pid: int):  # 추가: 버튼은 말풍선 너비로 늘어나므로 한 줄에 2개
+    return InlineKeyboardMarkup([[InlineKeyboardButton("⭐ 저장", callback_data=f"bm:add:{pid}"),
+                                  InlineKeyboardButton("📚 목록", callback_data="bm:menu")]])
+
+def _bm_register(chat_id, messages, pid):  # 추가: 답변을 구성한 모든 메시지 중 어디에 반응해도 저장되게
+    for m in messages or []:
+        if m is not None:
+            _BM_BY_MSG[(chat_id, m.message_id)] = pid
+    while len(_BM_BY_MSG) > 400:
+        _BM_BY_MSG.pop(next(iter(_BM_BY_MSG)))
+
+# 삭제(주석): 버튼 전용 함수 → _bm_new_pending + _bm_markup 로 분리
+# def _bm_pending_markup(user_id, kind, title, body, images=None): ...
+
+def _bm_save_by_msg(chat_id, message_id, user_id):  # 추가: 메시지 → 대기 중인 답변을 저장. (안내문, 새로저장여부) / 대상 아니면 None
+    pid = _BM_BY_MSG.get((chat_id, message_id))
+    item = _BM_PENDING.get(pid) if pid else None
+    if not item or item["user"] != str(user_id):
+        return None
+    _, new = bm_store.add(user_id, item["kind"], item["title"], item["body"], item["images"])
+    return ("⭐ 북마크에 저장했습니다: " if new else "✅ 이미 저장되어 있습니다: ") + item["title"][:40] + "\n(목록: 북마크)"
+
+async def on_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE):  # 추가: 답변에 반응(이모지)을 달면 북마크 저장
+    r = update.message_reaction
+    if not r or not r.user:
+        return
+    logger.info(f"[reaction] chat={r.chat.id} msg={r.message_id} new={[getattr(x, 'emoji', '?') for x in r.new_reaction]}")
+    if ALLOWED and str(r.user.id) not in ALLOWED:
+        return
+    if not r.new_reaction:  # 반응 제거 → 아무 것도 안 함
+        return
+    if not any(getattr(x, "emoji", None) == BM_REACTION for x in r.new_reaction):  # 추가: 👍 반응만 저장
+        return
+    try:
+        msg = _bm_save_by_msg(r.chat.id, r.message_id, r.user.id)
+        if msg:
+            await context.bot.send_message(r.chat.id, msg, reply_parameters=ReplyParameters(message_id=r.message_id))
+    except Exception:
+        logger.exception("[bookmark] 반응 저장 실패")
+
+def _bm_snapshot(domain: str, text: str, result):  # 추가: 저장할 만한 답변이면 (kind,title,body,images) 아니면 None
+    if domain not in ("book", "research"):
+        return None
+    images = []
+    if isinstance(result, dict) and "images" in result:
+        body, images = result.get("text", ""), result["images"]
+    elif isinstance(result, str):
+        body = result
+    else:
+        return None
+    if not body or body.startswith(("❌", "처리 결과가 없습니다", "📖 Research 명령어", "📚 책 질문 사용법", "📚 등록된 책")):
+        return None
+    title = book_bot._strip_prefix(text) if domain == "book" else text.strip()
+    return domain, title or "(제목 없음)", body, images
+
+def _bm_list_view(user_id, offset: int = 0, keyword: str = ""):  # 추가: (본문, 버튼) 반환
+    if keyword:
+        rows, total = bm_store.search(user_id, keyword), None
+        head = f"🔎 북마크 '{keyword}' 검색 결과 {len(rows)}건"
+    else:
+        rows, total = bm_store.list_(user_id, offset, _BM_PAGE)
+        head = f"⭐ 북마크 {total}건" + (f"  ({offset + 1}~{offset + len(rows)})" if rows else "")
+    if not rows:
+        return ("저장된 북마크가 없습니다. 책/리포트 답변에 이모지 반응(❤️ 👍 등)을 달아 보세요." if not keyword
+                else f"'{keyword}'에 해당하는 북마크가 없습니다."), None
+    kb = [[InlineKeyboardButton(f"{_BM_ICON.get(r['kind'], '•')} {r['title'][:30]}", callback_data=f"bm:open:{r['id']}")]
+          for r in rows]
+    if total is not None and total > _BM_PAGE:
+        nav = []
+        if offset > 0:
+            nav.append(InlineKeyboardButton("◀ 이전", callback_data=f"bm:list:{max(0, offset - _BM_PAGE)}"))
+        if offset + _BM_PAGE < total:
+            nav.append(InlineKeyboardButton("다음 ▶", callback_data=f"bm:list:{offset + _BM_PAGE}"))
+        if nav:
+            kb.append(nav)
+    return head, InlineKeyboardMarkup(kb)
+
+async def _bm_callback(query, data: str, user_id):  # 추가
+    try:
+        parts = data.split(":")
+        act = parts[1]
+        if act == "noop":
+            return
+        if act == "add":
+            item = _BM_PENDING.get(int(parts[2]))
+            if not item or item["user"] != str(user_id):
+                await query.message.reply_text("⌛ 만료된 답변입니다. 질문을 다시 보내 저장해 주세요.")
+                return
+            _, new = bm_store.add(user_id, item["kind"], item["title"], item["body"], item["images"])
+            label = "✅ 저장됨" if new else "✅ 이미 저장됨"
+            # 수정: 저장 후에도 📚 목록 버튼 유지
+            await query.message.edit_reply_markup(InlineKeyboardMarkup([[
+                InlineKeyboardButton(label, callback_data="bm:noop"), InlineKeyboardButton("📚 목록", callback_data="bm:menu")]]))
+        elif act == "menu":  # 추가: 답변은 그대로 두고 목록을 새 메시지로
+            text, markup = _bm_list_view(user_id, 0)
+            await query.message.reply_text(text, reply_markup=markup)
+        elif act == "list":
+            text, markup = _bm_list_view(user_id, int(parts[2]))
+            await query.message.edit_text(text, reply_markup=markup)
+        elif act == "open":
+            bm = bm_store.get(user_id, int(parts[2]))
+            if not bm:
+                await query.message.reply_text("이미 삭제되었거나 없는 북마크입니다.")
+                return
+            markup = InlineKeyboardMarkup([[InlineKeyboardButton("🗑 삭제", callback_data=f"bm:del:{bm['id']}")]])
+            await query.message.reply_text(f"⭐ {_BM_ICON.get(bm['kind'], '')} {bm['title']}  ({bm['created_at'][:16]} 저장)")
+            await _reply_with_sources(query.message, bm["body"], markup=markup)
+            imgs = [im for im in bm["images"] if os.path.exists(im["path"])]
+            await _send_book_image(query.message, imgs)
+        elif act == "del":
+            ok = bm_store.delete(user_id, int(parts[2]))
+            await query.message.edit_reply_markup(None)
+            await query.message.reply_text("🗑 삭제했습니다." if ok else "이미 삭제된 북마크입니다.")
+    except Exception:
+        logger.exception("[bookmark] 처리 실패")
+        await query.message.reply_text("❌ 북마크 처리 중 오류가 발생했습니다.")
+
+async def cmd_bookmark(update: Update, context: ContextTypes.DEFAULT_TYPE):  # 추가
+    if not is_allowed(update):
+        return
+    text, markup = _bm_list_view(update.effective_user.id, 0, " ".join(context.args).strip())
+    await update.message.reply_text(text, reply_markup=markup)
 
 async def _handle(update: Update, text: str, domain: str):
     if not text:
@@ -151,9 +297,14 @@ async def _handle(update: Update, text: str, domain: str):
     print(f"[DEBUG] result type: {type(result)}")
     print(f"[DEBUG] result: {result}")
 
+    snap = _bm_snapshot(domain, text, result)  # 추가: 북마크 가능한 답변이면 ⭐ 저장 버튼
+    bm_pid = _bm_new_pending(update.effective_user.id, *snap) if snap else None  # 수정: 이모지 반응 저장용
+    bm_markup = _bm_markup(bm_pid) if (bm_pid and BM_BUTTON) else None
+    sent_msgs = []  # 추가
+
     if isinstance(result, dict) and "images" in result:  # 추가: 책 답변 + 그림 전송
         # 삭제(주석): for chunk in _split(result["text"]): await update.message.reply_text(chunk)
-        await _reply_with_sources(update.message, result["text"])  # 추가
+        sent_msgs += await _reply_with_sources(update.message, result["text"], markup=bm_markup)  # 수정: markup 추가
         # 삭제(주석): 그림 전부 전송 → ◀ ▶ 버튼으로 한 장씩 보기
         # for im in result["images"]:
         #     try:
@@ -161,7 +312,9 @@ async def _handle(update: Update, text: str, domain: str):
         #             await update.message.reply_photo(f, caption=im["caption"][:1000])
         #     except Exception:
         #         logger.exception("[book] 그림 전송 실패")
-        await _send_book_image(update.message, result["images"])  # 추가
+        sent_msgs.append(await _send_book_image(update.message, result["images"]))  # 추가
+        if bm_pid:
+            _bm_register(update.effective_chat.id, sent_msgs, bm_pid)  # 추가
         return
 
     if isinstance(result, dict) and "buttons" in result:
@@ -183,7 +336,9 @@ async def _handle(update: Update, text: str, domain: str):
             await update.message.reply_text(chunk, reply_markup=keyboard)
     else:
         # 삭제(주석): for chunk in _split(result): await update.message.reply_text(chunk)
-        await _reply_with_sources(update.message, result)  # 추가
+        sent_msgs += await _reply_with_sources(update.message, result, markup=bm_markup)  # 수정: markup 추가
+        if bm_pid:
+            _bm_register(update.effective_chat.id, sent_msgs, bm_pid)  # 추가
 
 async def cmd_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -191,6 +346,10 @@ async def cmd_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     data = query.data
     logger.info(f"[callback] {data}")
+
+    if data.startswith("bm:"):  # 추가: 북마크
+        await _bm_callback(query, data, query.from_user.id)
+        return
 
     if data.startswith("bk:"):  # 추가: 책 그림 ◀ ▶
         await _book_callback(query, data)
@@ -239,6 +398,11 @@ HELP_TEXT = (
     "  삼성전자 리포트  → 종목 리포트 조회\n"
     "  통계 / 오늘 리포트 / 어제 리포트 / 종목 목록\n"
     "  수집  → 지금 크롤링+요약 실행\n"
+    "\n"
+    "⭐ 북마크\n"
+    "  책·리포트 답변에 👍 반응을 달면 저장\n"
+    "  북마크  또는  /bookmark → 목록 (누르면 다시 보기, 🗑 삭제)\n"
+    "  북마크 켈리  → 저장한 내용에서 검색\n"
     "\n"
     "🖼 차트 분석\n"
     "  차트 사진을 보내면 분석합니다. 사진 설명(캡션)에 질문을 적으면 그 질문에 맞춰 답합니다.\n"
@@ -387,6 +551,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     text = update.message.text.strip()
+    # 삭제(주석): ⭐ 답장 방식 → 👍 반응으로 대체
+    # # 추가: 답변 메시지에 ⭐ 로 답장하면 북마크 저장 (반응 목록에 ⭐ 가 없는 계정용)
+    # if text in ("⭐", "⭐ ") and update.message.reply_to_message:
+    #     _rm = update.message.reply_to_message
+    #     _msg = _bm_save_by_msg(update.effective_chat.id, _rm.message_id, update.effective_user.id)
+    #     await update.message.reply_text(_msg or "북마크할 수 있는 답변(책·리포트)에 ⭐로 답장해 주세요.")
+    #     return
+    # 추가: "북마크" / "북마크 키워드" → 목록·검색 (라우팅 전에 처리)
+    if text == "북마크" or text.startswith("북마크 "):
+        _t, _m = _bm_list_view(update.effective_user.id, 0, text[3:].strip())
+        await update.message.reply_text(_t, reply_markup=_m)
+        return
     # 삭제: session_key = str(update.effective_user.id)
 
     # 삭제: try:
@@ -493,6 +669,8 @@ def main():
 
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))  # 추가
+    app.add_handler(CommandHandler("bookmark", cmd_bookmark))  # 추가
+    app.add_handler(MessageReactionHandler(on_reaction))  # 추가: 이모지 반응 → 북마크
     app.add_handler(CommandHandler("research", cmd_research))
     app.add_handler(CommandHandler("voice", cmd_voice_local))
     app.add_handler(CommandHandler("book", cmd_book))  # 추가
