@@ -2,6 +2,8 @@
 """batch2: status='collected' 대상 신호 계산 -> market_signal 저장, status='analyzed' 전환
 (design.md 4장)
 """
+import datetime  # 추가
+
 from . import config, db, rules
 
 
@@ -25,6 +27,11 @@ def process(trade_date: str):
     s2 = rules.s2_foreign_direction(today_row)
 
     margin_rows = db.get_recent_margin_flow(trade_date, 6)
+    # 추가: 오래된 신용잔고는 쓰지 않음
+    oldest = datetime.date.fromisoformat(trade_date) - datetime.timedelta(days=config.MARGIN_MAX_AGE)
+    if margin_rows and margin_rows[0]["trade_date"] < oldest.isoformat():
+        margin_rows = []
+    s4_ok = len(margin_rows) >= 6 and bool(margin_rows[5]["margin_balance"])  # 추가
     s4 = rules.s4_margin_surge(margin_rows, x=config.MARGIN_SURGE_X)
 
     s5 = rules.s5_event_day(trade_date)
@@ -43,6 +50,8 @@ def process(trade_date: str):
         "prog_arb_net": today_row.get("prog_arb_net"),
         "prog_nonarb_net": today_row.get("prog_nonarb_net"),
         "margin_latest": margin_rows[0] if margin_rows else None,
+        "margin_wow": margin_rows[0]["margin_balance"] / margin_rows[5]["margin_balance"] - 1 if s4_ok else None,  # 추가
+        "s1_ok": len(market_rows) > config.STREAK_N,  # 추가: 기관 연속 판정에 필요한 날짜 수 확보 여부
     }
 
     db.upsert_market_signal(trade_date, s1, s2, s4, s5, verdict, top_stocks, detail)

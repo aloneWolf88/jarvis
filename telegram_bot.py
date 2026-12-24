@@ -399,6 +399,9 @@ HELP_TEXT = (
     "  통계 / 오늘 리포트 / 어제 리포트 / 종목 목록\n"
     "  수집  → 지금 크롤링+요약 실행\n"
     "\n"
+    "📊 시장 수급\n"  # 추가
+    "  시장  또는  수급  또는  /market → 최신 시장 브리핑\n"  # 추가
+    "\n"  # 추가
     "⭐ 북마크\n"
     "  책·리포트 답변에 👍 반응을 달면 저장\n"
     "  북마크  또는  /bookmark → 목록 (누르면 다시 보기, 🗑 삭제)\n"
@@ -465,6 +468,13 @@ async def cmd_book(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     text = " ".join(context.args).strip()
     await _handle(update, text or "도움말", domain="book")
+
+
+# 추가: /market 최신 시장 브리핑
+async def cmd_market(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update):
+        return
+    await _handle(update, "시장", domain="market")
 
 
 async def cmd_voice_local(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -575,6 +585,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     # 추가: 리포트 관련이면 /research 와 동일 처리
     routed = route(text)
+    if routed["domain"] == "market":  # 추가: "시장" / "수급"
+        await _handle(update, text, domain="market")
+        return
     if routed["domain"] == "book":  # 추가: "책 ..." 질문
         await _handle(update, text, domain="book")
         return
@@ -674,6 +687,7 @@ def main():
     app.add_handler(CommandHandler("research", cmd_research))
     app.add_handler(CommandHandler("voice", cmd_voice_local))
     app.add_handler(CommandHandler("book", cmd_book))  # 추가
+    app.add_handler(CommandHandler("market", cmd_market))  # 추가
     app.add_handler(CallbackQueryHandler(cmd_callback))
 
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, handle_image))  # 추가: 이미지는 먼저 처리

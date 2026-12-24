@@ -82,18 +82,41 @@ def _quarter_end_date(year: int, month: int) -> datetime.date:
     return next_month - datetime.timedelta(days=1)
 
 
+# 추가: 날짜가 고정된 휴장일. 설·추석·대체공휴일·임시공휴일은 반영하지 않는다
+_FIXED_HOLIDAYS = {(1, 1), (3, 1), (5, 1), (5, 5), (6, 6), (8, 15), (10, 3), (10, 9), (12, 25), (12, 31)}
+
+
+# 추가
+def _business_day(d: datetime.date, step: int) -> datetime.date:
+    """d 가 영업일이면 그대로, 아니면 step(+1/-1) 방향의 가장 가까운 영업일."""
+    while d.weekday() >= 5 or (d.month, d.day) in _FIXED_HOLIDAYS:
+        d += datetime.timedelta(days=step)
+    return d
+
+
 def s5_event_day(trade_date: str) -> bool:
     """trade_date: YYYY-MM-DD. 만기일(매월 둘째 목요일) 또는 분기말 ±1영업일이면 True."""
     d = datetime.date.fromisoformat(trade_date)
-    window = {d - datetime.timedelta(days=1), d, d + datetime.timedelta(days=1)}
-
-    expiry = _second_thursday(d.year, d.month)
-    if expiry in window:
-        return True
-
-    if d.month in config.QUARTER_END_MONTHS:
-        q_end = _quarter_end_date(d.year, d.month)
-        if q_end in window:
+    # 삭제: 달력 날짜 기준이라 주말·연말을 건너뛰지 못하고, 분기 다음 달 첫 영업일을 놓침
+    # window = {d - datetime.timedelta(days=1), d, d + datetime.timedelta(days=1)}
+    #
+    # expiry = _second_thursday(d.year, d.month)
+    # if expiry in window:
+    #     return True
+    #
+    # if d.month in config.QUARTER_END_MONTHS:
+    #     q_end = _quarter_end_date(d.year, d.month)
+    #     if q_end in window:
+    #         return True
+    # return False
+    # 추가: 이벤트일(휴장이면 앞 영업일)과 그 앞뒤 영업일을 비교
+    last_month = d.replace(day=1) - datetime.timedelta(days=1)
+    events = [_second_thursday(d.year, d.month)]
+    events += [_quarter_end_date(m.year, m.month) for m in (d, last_month) if m.month in config.QUARTER_END_MONTHS]
+    one = datetime.timedelta(days=1)
+    for event in events:
+        day = _business_day(event, -1)
+        if d in (_business_day(day - one, -1), day, _business_day(day + one, 1)):
             return True
     return False
 

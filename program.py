@@ -68,6 +68,11 @@ def process(text, domain=None):
         from bots.book import bot as book_bot
         return book_bot.ask(args.get("query") or text)
 
+    # 추가: market domain — 저장된 최신 시장 브리핑
+    if routed_domain == "market":
+        from bots.market import bot as market_bot
+        return market_bot.latest()
+
     # 추가: youtube domain (나중에 youtube_bot 구현 후 활성화)
     # elif routed_domain == "youtube":
     #     return youtube.summarize(args["url"])

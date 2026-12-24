@@ -14,14 +14,15 @@ class NotifyError(Exception):
     pass
 
 
-def _compute_margin_wow(margin_rows: list) -> float:
-    """margin_rows: 최신순. 5거래일 전 대비 변화율."""
-    if len(margin_rows) < 6:
-        return 0.0
-    latest, base = margin_rows[0]["margin_balance"], margin_rows[5]["margin_balance"]
-    if not latest or not base:
-        return 0.0
-    return latest / base - 1
+# 삭제: 자료가 부족해도 0% 로 표시됨 → signal.py 가 detail 에 저장한 값을 사용
+# def _compute_margin_wow(margin_rows: list) -> float:
+#     """margin_rows: 최신순. 5거래일 전 대비 변화율."""
+#     if len(margin_rows) < 6:
+#         return 0.0
+#     latest, base = margin_rows[0]["margin_balance"], margin_rows[5]["margin_balance"]
+#     if not latest or not base:
+#         return 0.0
+#     return latest / base - 1
 
 
 def build_message(trade_date: str) -> str:
@@ -33,9 +34,10 @@ def build_message(trade_date: str) -> str:
     signal_row["top_stocks"] = json.loads(signal_row["top_stocks"] or "[]")
     detail = json.loads(signal_row["detail"] or "{}")
 
-    margin_rows = db.get_recent_margin_flow(trade_date, 6)
-    margin_row = margin_rows[0] if margin_rows else None
-    margin_wow = _compute_margin_wow(margin_rows)
+    # 삭제: margin_rows = db.get_recent_margin_flow(trade_date, 6)
+    # 삭제: margin_row = margin_rows[0] if margin_rows else None
+    # 삭제: margin_wow = _compute_margin_wow(margin_rows)
+    margin_row, margin_wow = detail.get("margin_latest"), detail.get("margin_wow")  # 추가
 
     try:
         return templates.render_briefing(trade_date, signal_row, margin_row, detail, margin_wow)
@@ -49,6 +51,8 @@ def build_message(trade_date: str) -> str:
 def run(trade_date: str, send_fn):
     """send_fn(text: str) -> None : 기존 jarvis telegram_bot.py의 전송 함수를 주입받아 사용."""
     message = build_message(trade_date)
-    send_fn(message)
+    # 삭제: send_fn(message)
+    if send_fn(message) is False:  # 추가: 발송에 실패하면 완료로 기록하지 않음
+        raise NotifyError("텔레그램 발송 실패")
     db.set_market_flow_status(trade_date, "notified")
     return message

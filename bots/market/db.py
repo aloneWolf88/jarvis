@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """market 모듈 DB 스키마 생성 및 CRUD (design.md 3장)
 
-research_bot/db.py 와 동일한 SQLite 파일을 공유한다고 가정.
+전용 SQLite 파일(data/market.db)을 쓴다.  # 수정: 기존에는 research_bot 과 공유한다고 가정
 날짜는 모두 저장 시점에 YYYY-MM-DD로 정규화한다 (research_bot 교훈 반영).
 """
 import json
@@ -13,7 +13,9 @@ from . import config
 
 @contextmanager
 def get_conn():
-    conn = sqlite3.connect(config.DB_PATH)
+    # 삭제: conn = sqlite3.connect(config.DB_PATH)
+    config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)  # 추가
+    conn = sqlite3.connect(config.DB_PATH, timeout=30)  # 수정: 잠금 대기 30초
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.row_factory = sqlite3.Row
     try:
@@ -119,7 +121,8 @@ def upsert_market_flow(row: dict):
                 prog_nonarb_net=excluded.prog_nonarb_net,
                 kospi_close=excluded.kospi_close,
                 kospi_volume=excluded.kospi_volume,
-                status=excluded.status
+                -- 삭제: status=excluded.status  (재실행하면 발송 기록이 지워져 다시 발송됨)
+                status=CASE WHEN market_flow.status='notified' THEN 'notified' ELSE excluded.status END
             """,
             row,
         )
@@ -128,7 +131,8 @@ def upsert_market_flow(row: dict):
 def set_market_flow_status(trade_date: str, status: str):
     with get_conn() as conn:
         conn.execute(
-            "UPDATE market_flow SET status=? WHERE trade_date=?",
+            "UPDATE market_flow SET status=? WHERE trade_date=? AND status<>'notified'"  # 수정: 발송 기록 유지
+            ,
             (status, _normalize_date(trade_date)),
         )
 
@@ -249,6 +253,20 @@ def upsert_market_signal(trade_date: str, s1, s2, s4, s5, verdict, top_stocks, d
                 json.dumps(detail, ensure_ascii=False),
             ),
         )
+
+
+# 추가
+def is_notified(trade_date: str) -> bool:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT 1 FROM market_flow WHERE trade_date=? AND status='notified'", (_normalize_date(trade_date),)
+        ).fetchone() is not None
+
+
+# 추가
+def latest_signal_date():
+    with get_conn() as conn:
+        return conn.execute("SELECT MAX(trade_date) FROM market_signal").fetchone()[0]
 
 
 def get_market_signal(trade_date: str):

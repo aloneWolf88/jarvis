@@ -25,6 +25,10 @@ def route(text: str):
     if m:
         return {"domain": "book", "command": "ask", "args": {"query": m.group(1).strip()}}
 
+    # 추가: 시장 수급 브리핑 — 단어만 보냈을 때 ("시장 전망 어때" 는 일반 대화)
+    if text in ("/market", "시장", "수급", "브리핑", "시장 브리핑", "수급 브리핑"):
+        return {"domain": "market", "command": "latest", "args": {}}
+
     if text in ("--help", "?", "help", "도움말", "사용법"):
         return {
             "domain": "research",
