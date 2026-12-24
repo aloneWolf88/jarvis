@@ -25,6 +25,7 @@ DB_PATH = Path(__file__).resolve().parents[2] / "data" / "market.db"  # 추가: 
 KRX_URL = "https://data.krx.co.kr/comm/bldAttendant/getJsonData.cmd"
 KRX_BLD_PROGRAM = "dbms/MDC/STAT/standard/MDCSTAT02601"
 KRX_MKT_ID = "STK"  # KOSPI. 2026-07-20 실측 확정: ALL 대비 비차익 순매수 값이 다름을 확인 (STK가 KOSPI만 정상 필터링)
+KRX_MKT_ID_KOSDAQ = "KSQ"  # 추가: 코스닥
 KRX_HEADERS = {
     "Referer": "https://data.krx.co.kr/",
     "User-Agent": (

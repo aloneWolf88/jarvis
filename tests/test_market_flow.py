@@ -165,6 +165,29 @@ class RunTest(Base):
             self.assertEqual(run.default_date(now), expected)
 
 
+class KosdaqTest(Base):
+    def test_both_markets(self):
+        run.run(DAY, self.send)
+        self.assertIn("[코스피] 판정", self.sent[0])
+        self.assertIn("[코스닥] 판정", self.sent[0])
+        self.assertIn("값: +4억 → +5억 → +6억", self.sent[0])  # 과거 → 당일
+        self.assertIn("조건: 외국인·비차익 순매수 모두 플러스", self.sent[0])
+        markets = [c.args[2] for c in self.stock.get_market_trading_value_by_date.call_args_list]
+        self.assertEqual(markets, ["KOSPI", "KOSDAQ"])
+        self.assertIn("KSQ", [c.kwargs["data"]["mktId"] for c in self.session.post.call_args_list])
+
+    def test_kosdaq_failure_keeps_kospi(self):
+        self.stock.get_market_trading_value_by_date.side_effect = [frame(DAYS), frame([])]
+        self.assertEqual(run.run(DAY, self.send), 0)
+        self.assertIn("[코스피] 판정: 매수우위", self.sent[0])
+        self.assertIn("[코스닥] 자료 없음", self.sent[0])
+
+    def test_kosdaq_margin(self):
+        self.margin.return_value = [dict(r, kosdaq_balance=60_000 * EOK) for r in self.margin.return_value]
+        run.run(DAY, self.send)
+        self.assertIn("신용잔고 60,000억 (+0.0%)", self.sent[0])
+
+
 class CommandTest(Base):
     def test_only_exact_words(self):
         for text in ("시장", "수급", " /market ", "브리핑"):

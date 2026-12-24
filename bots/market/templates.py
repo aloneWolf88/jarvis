@@ -19,14 +19,14 @@ def _fmt_eok(won) -> str:
 
 
 def render_briefing(trade_date: str, signal_row: dict, margin_row: dict, detail: dict, margin_wow: float) -> str:
-    verdict = signal_row["verdict"]
-    verdict_kr = VERDICT_KR.get(verdict, verdict)
+    # 삭제: verdict = signal_row["verdict"]
+    # 삭제: verdict_kr = VERDICT_KR.get(verdict, verdict)
 
-    alerts = []
-    if signal_row.get("s4_margin_alert"):
-        alerts.append("⚠️ 신용잔고 급증 (과열 경계)")
-    if signal_row.get("s5_event_day"):
-        alerts.append("⚠️ 만기일/분기말 전후 (신호 감쇠)")
+    # 삭제: alerts = []
+    # 삭제: if signal_row.get("s4_margin_alert"):
+    # 삭제:     alerts.append("⚠️ 신용잔고 급증 (과열 경계)")
+    # 삭제: if signal_row.get("s5_event_day"):
+    # 삭제:     alerts.append("⚠️ 만기일/분기말 전후 (신호 감쇠)")
     # 삭제: alerts_text = "\n".join(alerts)
 
     # 삭제:     top_stocks = signal_row.get("top_stocks") or []
@@ -59,32 +59,84 @@ def render_briefing(trade_date: str, signal_row: dict, margin_row: dict, detail:
     # ※ {DISCLAIMER}
     # """
     # 추가: 종목 칸은 있을 때만, 부족한 자료는 X 대신 "자료 부족"으로 표시
+    # 삭제: def mark(value, ok=True):
+    # 삭제:     return ("O" if value else "X") if ok else "자료 부족"
+
+    # 삭제: if margin_row:
+    # 삭제:     change = "5거래일 비교 자료 부족" if margin_wow is None else f"{margin_wow:+.1%}"
+    # 삭제:     margin = f"신용잔고 {round(margin_row['margin_balance'] / 100_000_000):,}억 ({change}) ※{margin_row['trade_date'][5:]} 기준"
+    # 삭제: else:
+    # 삭제:     margin = "신용잔고 미반영 (최근 자료 없음)"
+    # 삭제: lines = [
+    # 삭제:     f"📊 시장 브리핑 {trade_date}",
+    # 삭제:     f"판정: {verdict_kr}",
+    # 삭제:     "",
+    # 삭제:     "[코스피 순매수]",
+    # 삭제:     f"외국인 {_fmt_eok(detail.get('foreign_net'))}억 | 기관 {_fmt_eok(detail.get('inst_net'))}억 | 개인 {_fmt_eok(detail.get('indiv_net'))}억",
+    # 삭제:     f"비차익 {_fmt_eok(detail.get('prog_nonarb_net'))}억 | 차익 {_fmt_eok(detail.get('prog_arb_net'))}억",
+    # 삭제:     margin,
+    # 삭제:     "",
+    # 삭제:     "[신호]",
+    # 삭제:     f"기관 연속 순매수: {mark(signal_row.get('s1_inst'), detail.get('s1_ok', True))}",
+    # 삭제:     f"외국인 방향성: {mark(signal_row.get('s2_foreign_prog'))}",
+    # 삭제:     *alerts,
+    # 삭제: ]
+    # 추가: 코스피·코스닥을 같은 모양으로 표시
     def mark(value, ok=True):
         return ("O" if value else "X") if ok else "자료 부족"
 
-    if margin_row:
-        change = "5거래일 비교 자료 부족" if margin_wow is None else f"{margin_wow:+.1%}"
-        margin = f"신용잔고 {round(margin_row['margin_balance'] / 100_000_000):,}억 ({change}) ※{margin_row['trade_date'][5:]} 기준"
+    # 추가: 판정 이유 (rules.compute_verdict 와 같은 순서)
+    def reason(s1, s2, s4):
+        if signal_row.get("s5_event_day"):
+            return "만기일/분기말 전후라 신호를 쓰지 않음"
+        if s4:
+            return "신용잔고가 5거래일 전보다 5% 이상 늘어남"
+        if s1 and s2:
+            return "아래 두 신호를 모두 충족"
+        return "아래 두 신호를 모두 충족하지 못함"
+
+    def block(name, data, verdict, s1, s2, s4, margin_row, margin_wow):
+        if margin_row:
+            change = "5거래일 비교 자료 부족" if margin_wow is None else f"{margin_wow:+.1%}"
+            margin = f"신용잔고 {round(margin_row['margin_balance'] / 100_000_000):,}억 ({change}) ※{margin_row['trade_date'][5:]} 기준"
+        else:
+            margin = "신용잔고 미반영 (최근 자료 없음)"
+        out = [
+            f"[{name}] 판정: {VERDICT_KR.get(verdict, verdict)}",
+            f"  → {reason(s1, s2, s4)}",  # 추가: 판정 이유
+            f"외국인 {_fmt_eok(data.get('foreign_net'))}억 | 기관 {_fmt_eok(data.get('inst_net'))}억 | 개인 {_fmt_eok(data.get('indiv_net'))}억",
+            f"비차익 {_fmt_eok(data.get('prog_nonarb_net'))}억 | 차익 {_fmt_eok(data.get('prog_arb_net'))}억",
+            margin,
+            # 삭제: f"기관 연속 순매수: {mark(s1, ...)} | 외국인 방향성: {mark(s2)}",
+            # 추가: 신호마다 조건과 실제 값을 함께 표시
+            "",
+            f"기관 연속 순매수: {mark(s1, data.get('s1_ok', True))}",
+            "  조건: 3일 연속 순매수, 당일이 전날보다 큼",
+            "  값: " + (" → ".join(f"{_fmt_eok(v)}억" for v in data.get("inst_recent") or []) or "없음"),
+            f"외국인 방향성: {mark(s2)}",
+            "  조건: 외국인·비차익 순매수 모두 플러스",
+            f"  값: 외국인 {_fmt_eok(data.get('foreign_net'))}억, 비차익 {_fmt_eok(data.get('prog_nonarb_net'))}억",
+        ]
+        if s4:
+            out.append("⚠️ 신용잔고 급증 (과열 경계)")
+        return out
+
+    lines = [f"📊 시장 브리핑 {trade_date}", ""]
+    lines += block("코스피", detail, signal_row["verdict"], signal_row.get("s1_inst"),
+                   signal_row.get("s2_foreign_prog"), signal_row.get("s4_margin_alert"), margin_row, margin_wow)
+    kq = detail.get("kosdaq")
+    lines.append("")
+    if kq:
+        lines += block("코스닥", kq, kq["verdict"], kq["s1"], kq["s2"], kq["s4"], kq["margin_latest"], kq["margin_wow"])
     else:
-        margin = "신용잔고 미반영 (최근 자료 없음)"
-    lines = [
-        f"📊 시장 브리핑 {trade_date}",
-        f"판정: {verdict_kr}",
-        "",
-        "[코스피 순매수]",
-        f"외국인 {_fmt_eok(detail.get('foreign_net'))}억 | 기관 {_fmt_eok(detail.get('inst_net'))}억 | 개인 {_fmt_eok(detail.get('indiv_net'))}억",
-        f"비차익 {_fmt_eok(detail.get('prog_nonarb_net'))}억 | 차익 {_fmt_eok(detail.get('prog_arb_net'))}억",
-        margin,
-        "",
-        "[신호]",
-        f"기관 연속 순매수: {mark(signal_row.get('s1_inst'), detail.get('s1_ok', True))}",
-        f"외국인 방향성: {mark(signal_row.get('s2_foreign_prog'))}",
-        *alerts,
-    ]
+        lines.append("[코스닥] 자료 없음")
+    if signal_row.get("s5_event_day"):
+        lines += ["", "⚠️ 만기일/분기말 전후 (신호 감쇠)"]
     top_stocks = signal_row.get("top_stocks") or []
     if top_stocks:
         lines += ["", "[자금 집중 종목]"]
         lines += [f"- {s['name']}({s['ticker']}) | 외인+기관 {_fmt_eok((s['foreign_net'] or 0) + (s['inst_net'] or 0))}억"
                   for s in top_stocks]
-    text = "\n".join(lines + ["", f"※ {DISCLAIMER}"])
+    # 삭제: text = "\n".join(lines + ["", f"※ {DISCLAIMER}"])
+    text = "\n".join(lines + ["", "O = 조건 충족, X = 미충족 (금액 크기는 보지 않음)", f"※ {DISCLAIMER}"])  # 수정
     return text

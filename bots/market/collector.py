@@ -95,12 +95,12 @@ _INST_SUB_COLS = ["금융투자", "보험", "투신", "사모", "은행", "기�
 
 
 # 추가
-def fetch_investor_range(start_date: str, end_date: str) -> dict:
-    """YYYYMMDD 기간의 {YYYY-MM-DD: {indiv_net, foreign_net, inst_net}} (KOSPI, 원)"""
+def fetch_investor_range(start_date: str, end_date: str, market: str = "KOSPI") -> dict:  # 수정: market 추가
+    """YYYYMMDD 기간의 {YYYY-MM-DD: {indiv_net, foreign_net, inst_net}} (market: KOSPI/KOSDAQ, 원)"""
     _krx()
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            df = pykrx_stock.get_market_trading_value_by_date(start_date, end_date, "KOSPI", detail=True)
+            df = pykrx_stock.get_market_trading_value_by_date(start_date, end_date, market, detail=True)  # 수정
     except Exception as e:  # pykrx 는 응답이 이상하면 여러 종류의 예외를 낸다
         raise CollectError(f"투자자별 순매수 조회 실패: {type(e).__name__}") from e
     if df is None or df.empty:
@@ -120,7 +120,7 @@ def fetch_investor_range(start_date: str, end_date: str) -> dict:
 
 # ---------------- 1층: 프로그램 차익/비차익 (KRX JSON API) ----------------
 
-def fetch_program_trading(trade_date: str) -> dict:
+def fetch_program_trading(trade_date: str, mkt_id: str = config.KRX_MKT_ID) -> dict:  # 수정: mkt_id 추가
     """trade_date: YYYYMMDD. design.md 7.2/7.4 확정 스펙.
 
     2026-12-27 KRX Data Marketplace 개편으로 로그인 필수화됨 (design.md 7.4 실측).
@@ -136,7 +136,8 @@ def fetch_program_trading(trade_date: str) -> dict:
     payload = {
         "bld": config.KRX_BLD_PROGRAM,
         "locale": "ko_KR",
-        "mktId": config.KRX_MKT_ID,  # STK = KOSPI (design.md 7.4: 실측으로 ALL과 값이 다름을 확인, 확정)
+        # 삭제: "mktId": config.KRX_MKT_ID,
+        "mktId": mkt_id,  # 수정: STK = KOSPI, KSQ = KOSDAQ
         "strtDd": trade_date,
         "endDd": trade_date,
         "share": "2",
@@ -212,6 +213,8 @@ def collect_margin(trade_date: str) -> int:
     now = datetime.datetime.now().isoformat(timespec="seconds")
     for row in rows:
         db.upsert_margin_flow(row["trade_date"], row["margin_balance"], now)
+        if row.get("kosdaq_balance") is not None:  # 추가
+            db.upsert_kosdaq_margin(row["trade_date"], row["kosdaq_balance"], now)
     logger.info("신용잔고 %d건 저장", len(rows))
     return len(rows)
 
@@ -250,7 +253,10 @@ def fetch_margin_balance(start_date: str, end_date: str) -> list:
             margin_balance = int(item["TMPV3"]) * 1_000_000  # 백만 원 -> 원 환산
         except (KeyError, TypeError, ValueError) as e:
             raise CollectError(f"신용잔고 응답 형식이 다름: {type(e).__name__}") from e
-        results.append({"trade_date": raw_date, "margin_balance": margin_balance})
+        row = {"trade_date": raw_date, "margin_balance": margin_balance}
+        if str(item.get("TMPV4", "")).isdigit():  # 추가: 코스닥 신용융자 (TMPV2 = TMPV3 + TMPV4)
+            row["kosdaq_balance"] = int(item["TMPV4"]) * 1_000_000
+        results.append(row)
     return results
 
 
@@ -382,9 +388,35 @@ def collect_market(trade_date: str) -> int:
 
 
 # 추가
+# 추가
+def collect_kosdaq(trade_date: str) -> int:
+    """코스닥의 trade_date 와 빠진 날을 저장한다. 저장한 날짜 수를 돌려준다."""
+    end = datetime.date.fromisoformat(db.normalize_date(trade_date))
+    start = end - datetime.timedelta(days=config.MARKET_DAYS)
+    investors = fetch_investor_range(start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), "KOSDAQ")
+    today = end.isoformat()
+    if today not in investors:
+        raise NoTradingData(f"코스닥 {today} 자료 없음")
+    db.init_schema()
+    stored = {r["trade_date"] for r in db.get_recent_kosdaq_flow(today, config.MARKET_DAYS)}
+    targets = [d for d in sorted(investors) if d == today or d not in stored]
+    for i, day in enumerate(targets):
+        if i:
+            time.sleep(1)
+        program = fetch_program_trading(day.replace("-", ""), config.KRX_MKT_ID_KOSDAQ)
+        db.upsert_kosdaq_flow({"trade_date": day, **investors[day], **program,
+                               "created_at": datetime.datetime.now().isoformat(timespec="seconds")})
+    logger.info("코스닥 수급 %d일 저장", len(targets))
+    return len(targets)
+
+
 def run(trade_date: str) -> None:
     """시장 수급은 실패하면 중단, 신용잔고는 실패해도 저장된 값으로 계속한다."""
     collect_market(trade_date)
+    try:  # 추가: 코스닥이 실패해도 코스피 브리핑은 보낸다
+        collect_kosdaq(trade_date)
+    except CollectError as e:
+        logger.warning("코스닥 없이 계속: %s", e)
     try:
         collect_margin(trade_date)
     except CollectError as e:

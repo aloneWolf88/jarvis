@@ -43,6 +43,23 @@ def init_schema():
                 created_at       TEXT NOT NULL
             );
 
+            -- 추가: 코스닥 (코스피는 market_flow / margin_flow)
+            CREATE TABLE IF NOT EXISTS kosdaq_flow (
+                trade_date       TEXT PRIMARY KEY,
+                indiv_net        INTEGER,
+                foreign_net      INTEGER,
+                inst_net         INTEGER,
+                prog_arb_net     INTEGER,
+                prog_nonarb_net  INTEGER,
+                created_at       TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS kosdaq_margin (
+                trade_date      TEXT PRIMARY KEY,
+                margin_balance  INTEGER,
+                created_at      TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS sector_flow (
                 trade_date   TEXT NOT NULL,
                 sector_code  TEXT NOT NULL,
@@ -221,6 +238,47 @@ def get_recent_margin_flow(before_date: str, n: int):
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM margin_flow WHERE trade_date<=? ORDER BY trade_date DESC LIMIT ?",
+            (_normalize_date(before_date), n),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# ---------------- 추가: 코스닥 ----------------
+
+def upsert_kosdaq_flow(row: dict):
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO kosdaq_flow
+                (trade_date, indiv_net, foreign_net, inst_net, prog_arb_net, prog_nonarb_net, created_at)
+            VALUES
+                (:trade_date, :indiv_net, :foreign_net, :inst_net, :prog_arb_net, :prog_nonarb_net, :created_at)
+            """,
+            row,
+        )
+
+
+def get_recent_kosdaq_flow(before_date: str, n: int):
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM kosdaq_flow WHERE trade_date<=? ORDER BY trade_date DESC LIMIT ?",
+            (_normalize_date(before_date), n),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def upsert_kosdaq_margin(trade_date: str, margin_balance: int, created_at: str):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO kosdaq_margin (trade_date, margin_balance, created_at) VALUES (?, ?, ?)",
+            (_normalize_date(trade_date), margin_balance, created_at),
+        )
+
+
+def get_recent_kosdaq_margin(before_date: str, n: int):
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM kosdaq_margin WHERE trade_date<=? ORDER BY trade_date DESC LIMIT ?",
             (_normalize_date(before_date), n),
         ).fetchall()
         return [dict(r) for r in rows]
