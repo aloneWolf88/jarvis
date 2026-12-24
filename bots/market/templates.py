@@ -104,7 +104,7 @@ def render_briefing(trade_date: str, signal_row: dict, margin_row: dict, detail:
         out = [
             f"[{name}] 판정: {VERDICT_KR.get(verdict, verdict)}",
             f"  → {reason(s1, s2, s4)}",  # 추가: 판정 이유
-            f"외국인 {_fmt_eok(data.get('foreign_net'))}억 | 기관 {_fmt_eok(data.get('inst_net'))}억 | 개인 {_fmt_eok(data.get('indiv_net'))}억",
+            f"개인 {_fmt_eok(data.get('indiv_net'))}억 | 기관 {_fmt_eok(data.get('inst_net'))}억 | 외국인 {_fmt_eok(data.get('foreign_net'))}억",
             f"비차익 {_fmt_eok(data.get('prog_nonarb_net'))}억 | 차익 {_fmt_eok(data.get('prog_arb_net'))}억",
             margin,
             # 삭제: f"기관 연속 순매수: {mark(s1, ...)} | 외국인 방향성: {mark(s2)}",
@@ -113,7 +113,7 @@ def render_briefing(trade_date: str, signal_row: dict, margin_row: dict, detail:
             f"기관 연속 순매수: {mark(s1, data.get('s1_ok', True))}",
             "  조건: 3일 연속 순매수, 당일이 전날보다 큼",
             "  값: " + (" → ".join(f"{_fmt_eok(v)}억" for v in data.get("inst_recent") or []) or "없음"),
-            f"외국인 방향성: {mark(s2)}",
+            f"외인 매수: {mark(s2)}",  # 수정: 외국인 방향성 → 외인 매수
             "  조건: 외국인·비차익 순매수 모두 플러스",
             f"  값: 외국인 {_fmt_eok(data.get('foreign_net'))}억, 비차익 {_fmt_eok(data.get('prog_nonarb_net'))}억",
         ]
@@ -159,8 +159,8 @@ def _explain_blocks(signal_row: dict, detail: dict) -> list:
         recent = " → ".join(_fmt_eok(v) for v in data.get("inst_recent") or []) or "없음"
         return [
             f"■ {name}: {VERDICT_KR.get(verdict, verdict)} ({why})",
-            f"- 연속 {mark(s1, data.get('s1_ok', True))}: {recent}",
-            f"- 방향 {mark(s2)}: 외국인 {_fmt_eok(data.get('foreign_net'))}, 비차익 {_fmt_eok(data.get('prog_nonarb_net'))}",
+            f"- 기관 3일 {mark(s1, data.get('s1_ok', True))}: {recent}",
+            f"- 외인 매수 {mark(s2)}: 외국인 {_fmt_eok(data.get('foreign_net'))}, 비차익 {_fmt_eok(data.get('prog_nonarb_net'))}",
         ]
 
     lines = block("코스피", detail, signal_row["verdict"], signal_row.get("s1_inst"),
@@ -173,8 +173,8 @@ def _explain_blocks(signal_row: dict, detail: dict) -> list:
 _CONDITIONS = [
     "",
     "[조건] O = 충족, X = 미충족",
-    "연속: 기관 3일 연속 순매수, 당일이 전날보다 큼",
-    "방향: 외국인·비차익 모두 순매수",
+    "기관 3일: 기관이 3일 연속 순매수, 당일이 전날보다 큼",
+    "외인 매수: 외국인·비차익 모두 순매수",
     "",
     f"※ {DISCLAIMER}",
 ]
@@ -192,5 +192,5 @@ def render_compare(sections: list) -> str:
     for title, signal_row, detail in sections:
         lines += ["", f"▶ {title}"] + _explain_blocks(signal_row, detail)
     if any("잠정" in title for title, _, _ in sections):
-        lines += ["", "잠정 = 장중 지연값. 당일 금액이 작아 '연속'은 X가 나오기 쉬움"]
+        lines += ["", "잠정 = 장중 지연값. 당일 금액이 작아 '기관 3일'은 X가 나오기 쉬움"]
     return "\n".join(lines + _CONDITIONS)

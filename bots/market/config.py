@@ -24,6 +24,11 @@ FONT_PATHS = [Path(p) for p in (
     "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
     "C:/Windows/Fonts/malgun.ttf",
 ) if p]
+FONT_BOLD_PATHS = [Path(p) for p in (  # 추가: 없으면 보통 글꼴 사용
+    os.environ.get("MARKET_FONT_BOLD"),
+    "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+    "C:/Windows/Fonts/malgunbd.ttf",
+) if p]
 CONFIG_YAML = Path(__file__).resolve().parents[2] / "config.yaml"  # 추가: 텔레그램 설정
 SEND_TIMEOUT = 30  # 추가: 초
 

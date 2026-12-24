@@ -12,7 +12,7 @@ from unittest import mock
 
 import pandas as pd
 
-from bots.market import bot, collector, config, db, live, notifier, run, signal
+from bots.market import bot, collector, config, db, live, notifier, run, signal, table
 from router import route
 
 DAY = date(2026, 12, 23)
@@ -199,6 +199,15 @@ class KosdaqTest(Base):
         self.margin.return_value = [dict(r, kosdaq_balance=60_000 * EOK) for r in self.margin.return_value]
         run.run(DAY, self.send)
         self.assertIn("신용잔고 60,000억 (+0.0%)", self.sent[0])
+
+
+class TableOrderTest(unittest.TestCase):
+    def test_values_match_headers(self):
+        data = {"indiv_net": 1 * EOK, "inst_net": 2 * EOK, "foreign_net": 3 * EOK, "prog_nonarb_net": 4 * EOK, "prog_arb_net": 5 * EOK}
+        cells = [c[0] for c in table._row("코스피", data, "NEUTRAL", True, False, {"margin_balance": 6 * EOK})]
+        self.assertEqual(dict(zip(table.HEADERS, cells)), {
+            "": "코스피", "개인": "+1", "기관": "+2", "외국인": "+3", "비차익": "+4", "차익": "+5",
+            "신용잔고": "6", "기관 3일": "O", "외인 매수": "X", "판정": "중립"})
 
 
 class CommandTest(Base):
