@@ -12,7 +12,7 @@ from unittest import mock
 
 import pandas as pd
 
-from bots.market import bot, collector, config, db, run, signal
+from bots.market import bot, collector, config, db, live, notifier, run, signal
 from router import route
 
 DAY = date(2026, 12, 23)
@@ -52,8 +52,9 @@ class Base(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.sent = []
 
-    def send(self, text):
+    def send(self, text, image=None):
         self.sent.append(text)
+        self.images = getattr(self, "images", []) + [image]
         return True
 
 
@@ -116,6 +117,12 @@ class LoginTest(unittest.TestCase):
 
 
 class RunTest(Base):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(config, "FONT_PATHS", [])
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_sent_once(self):
         self.assertEqual(run.run(DAY, self.send), 0)
         self.assertIn("판정: 매수우위", self.sent[0])
@@ -129,7 +136,7 @@ class RunTest(Base):
         self.assertEqual(len(self.sent), 2)
 
     def test_failed_send_is_retried(self):
-        self.assertEqual(run.run(DAY, lambda text: False), 1)
+        self.assertEqual(run.run(DAY, lambda text, image=None: False), 1)
         self.assertEqual(run.run(DAY, self.send), 0)
         self.assertEqual(len(self.sent), 1)
 
@@ -166,6 +173,12 @@ class RunTest(Base):
 
 
 class KosdaqTest(Base):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(config, "FONT_PATHS", [])
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_both_markets(self):
         run.run(DAY, self.send)
         self.assertIn("[코스피] 판정", self.sent[0])
@@ -198,7 +211,66 @@ class CommandTest(Base):
     def test_empty_then_latest(self):
         self.assertIn("아직", bot.latest())
         run.run(DAY, self.send)
-        self.assertEqual(bot.latest(), self.sent[0])
+        result = bot.latest(datetime(2026, 12, 23, 20))
+        self.assertEqual(result["text"], self.sent[0])
+        self.assertEqual(result["photo"].getvalue()[:4], b"\x89PNG")
+        self.assertLessEqual(len(result["text"]), 1024)
+
+    def test_text_fallback_without_font(self):
+        with mock.patch.object(config, "FONT_PATHS", []):
+            run.run(DAY, self.send)
+            self.assertIsNone(self.images[0])
+            self.assertIn("[코스피] 판정", self.sent[0])
+            self.assertEqual(bot.latest(datetime(2026, 12, 23, 20)), self.sent[0])
+
+
+class LiveTest(Base):
+    NOW = datetime(2026, 12, 24, 10, 1)
+
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.object(live, "_load_account"), mock.patch.object(live, "_reset_session")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        run.run(DAY, self.send)
+        self.stock.get_market_trading_value_by_date.return_value = frame(DAYS + ["2026-12-24"])
+
+    def test_confirmed_and_provisional(self):
+        result = bot.latest(self.NOW)
+        self.assertIn("▶ 12-23 확정", result["text"])
+        self.assertIn("▶ 12-24 잠정 10:01", result["text"])
+        self.assertEqual(result["photo"].getvalue()[:4], b"\x89PNG")
+        self.assertLessEqual(len(result["text"]), 1024)
+        self.assertIsNone(db.get_market_signal("2026-12-24"))  # 잠정값은 저장하지 않음
+        self.assertEqual(db.get_recent_market_flow("2026-12-24", 1)[0]["trade_date"], "2026-12-23")
+
+    def test_before_open_and_holiday(self):
+        calls = self.stock.get_market_trading_value_by_date.call_count
+        self.assertNotIn("잠정", bot.latest(datetime(2026, 12, 24, 8, 0))["text"])
+        self.assertEqual(self.stock.get_market_trading_value_by_date.call_count, calls)
+        self.stock.get_market_trading_value_by_date.return_value = frame(DAYS)
+        self.assertNotIn("잠정", bot.latest(self.NOW)["text"])
+
+    def test_failure_shows_confirmed(self):
+        self.stock.get_market_trading_value_by_date.return_value = frame([])
+        text = bot.latest(self.NOW)["text"]
+        self.assertIn("조회 실패", text)
+        self.assertIn("2026-12-23", text)
+
+
+class SendTest(unittest.TestCase):
+    def send(self, *results, image=b"png"):
+        conf = mock.mock_open(read_data="telegram:\n  token: T\n  allow_from: [1]\n")
+        with mock.patch("builtins.open", conf), mock.patch.object(notifier.requests, "post") as post:
+            post.side_effect = [mock.Mock(status_code=c) for c in results]
+            ok = notifier.send_telegram("글", image)
+        return ok, [c.args[0].rsplit("/", 1)[1] for c in post.call_args_list]
+
+    def test_photo_with_caption(self):
+        self.assertEqual(self.send(200), (True, ["sendPhoto"]))
+
+    def test_photo_failure_sends_text(self):
+        self.assertEqual(self.send(400, 200), (True, ["sendPhoto", "sendMessage"]))
 
 
 if __name__ == "__main__":

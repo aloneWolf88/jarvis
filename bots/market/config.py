@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """market 모듈 설정 파라미터 (design.md 6장 확정값)"""
+import os  # 추가
 from pathlib import Path  # 추가
 
 # --- 신호 파라미터 (D2) ---
@@ -16,6 +17,15 @@ TOP_STOCKS_MAX = 10
 CONFIRMED_HOUR = 18  # 추가: 이 시각 전에는 당일 자료를 확정값으로 보지 않음
 SCHEDULE_TIME = "18:30"  # 평일. KRX 프로그램매매/신용잔고 확정 반영 시각 고려하여
                           # design.md 7.2 fail-close 정책과 함께 18:00 -> 18:30으로 조정
+
+# --- 추가: 표 그림 글꼴 (Linux 우선, Windows 호환) ---
+FONT_PATHS = [Path(p) for p in (
+    os.environ.get("MARKET_FONT"),
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    "C:/Windows/Fonts/malgun.ttf",
+) if p]
+CONFIG_YAML = Path(__file__).resolve().parents[2] / "config.yaml"  # 추가: 텔레그램 설정
+SEND_TIMEOUT = 30  # 추가: 초
 
 # --- DB ---
 # 삭제: DB_PATH = "jarvis.db"  # research_bot과 동일 DB 공유 (기존 SQLite 재사용)

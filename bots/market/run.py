@@ -22,7 +22,7 @@ def default_date(now: datetime) -> date:
     return day
 
 
-def show(text: str) -> bool:
+def show(text: str, image: bytes = None) -> bool:  # 수정
     print(text)
     return True
 
@@ -74,7 +74,8 @@ def main() -> int:
         return 2
     send_fn = None
     if args.send:
-        from bots.ipo.notify import send as send_fn  # 공모주 알림과 같은 발송 함수
+        # 삭제: from bots.ipo.notify import send as send_fn  (글자만 보낼 수 있음)
+        send_fn = notifier.send_telegram  # 추가: 표 그림 + 해설
     return run(day, send_fn, args.force)
 
 

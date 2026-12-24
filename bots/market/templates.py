@@ -140,3 +140,57 @@ def render_briefing(trade_date: str, signal_row: dict, margin_row: dict, detail:
     # 삭제: text = "\n".join(lines + ["", f"※ {DISCLAIMER}"])
     text = "\n".join(lines + ["", "O = 조건 충족, X = 미충족 (금액 크기는 보지 않음)", f"※ {DISCLAIMER}"])  # 수정
     return text
+
+
+# 추가: 시장별 해설 줄
+def _explain_blocks(signal_row: dict, detail: dict) -> list:
+    def mark(value, ok=True):
+        return ("O" if value else "X") if ok else "자료 부족"
+
+    def block(name, data, verdict, s1, s2, s4):
+        if signal_row.get("s5_event_day"):
+            why = "만기일/분기말 전후라 신호를 쓰지 않음"
+        elif s4:
+            why = "신용잔고가 5거래일 전보다 5% 이상 늘어남"
+        elif s1 and s2:
+            why = "두 신호 모두 충족"
+        else:
+            why = "두 신호를 모두 충족하지 못함"
+        recent = " → ".join(_fmt_eok(v) for v in data.get("inst_recent") or []) or "없음"
+        return [
+            f"■ {name}: {VERDICT_KR.get(verdict, verdict)} ({why})",
+            f"- 연속 {mark(s1, data.get('s1_ok', True))}: {recent}",
+            f"- 방향 {mark(s2)}: 외국인 {_fmt_eok(data.get('foreign_net'))}, 비차익 {_fmt_eok(data.get('prog_nonarb_net'))}",
+        ]
+
+    lines = block("코스피", detail, signal_row["verdict"], signal_row.get("s1_inst"),
+                  signal_row.get("s2_foreign_prog"), signal_row.get("s4_margin_alert"))
+    kq = detail.get("kosdaq")
+    lines += block("코스닥", kq, kq["verdict"], kq["s1"], kq["s2"], kq["s4"]) if kq else ["■ 코스닥: 자료 없음"]
+    return lines
+
+
+_CONDITIONS = [
+    "",
+    "[조건] O = 충족, X = 미충족",
+    "연속: 기관 3일 연속 순매수, 당일이 전날보다 큼",
+    "방향: 외국인·비차익 모두 순매수",
+    "",
+    f"※ {DISCLAIMER}",
+]
+
+
+# 추가: 표 그림 아래에 붙는 해설 (사진 설명은 1024자 이내)
+def render_explanation(trade_date: str, signal_row: dict, detail: dict) -> str:
+    lines = [f"📊 시장 브리핑 {trade_date}", "", "[해설] (단위: 억)"]
+    return "\n".join(lines + _explain_blocks(signal_row, detail) + _CONDITIONS)
+
+
+# 추가: 확정 / 잠정을 나눈 해설. sections: [(제목, signal_row, detail)]
+def render_compare(sections: list) -> str:
+    lines = ["📊 시장 브리핑 (단위: 억)"]
+    for title, signal_row, detail in sections:
+        lines += ["", f"▶ {title}"] + _explain_blocks(signal_row, detail)
+    if any("잠정" in title for title, _, _ in sections):
+        lines += ["", "잠정 = 장중 지연값. 당일 금액이 작아 '연속'은 X가 나오기 쉬움"]
+    return "\n".join(lines + _CONDITIONS)

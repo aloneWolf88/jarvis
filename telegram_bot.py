@@ -302,6 +302,14 @@ async def _handle(update: Update, text: str, domain: str):
     bm_markup = _bm_markup(bm_pid) if (bm_pid and BM_BUTTON) else None
     sent_msgs = []  # 추가
 
+    if isinstance(result, dict) and "photo" in result:  # 추가: 시장 브리핑 = 표 그림 + 해설
+        if len(result["text"]) <= 1024:
+            await update.message.reply_photo(result["photo"], caption=result["text"])
+        else:
+            await update.message.reply_photo(result["photo"])
+            await update.message.reply_text(result["text"])
+        return
+
     if isinstance(result, dict) and "images" in result:  # 추가: 책 답변 + 그림 전송
         # 삭제(주석): for chunk in _split(result["text"]): await update.message.reply_text(chunk)
         sent_msgs += await _reply_with_sources(update.message, result["text"], markup=bm_markup)  # 수정: markup 추가

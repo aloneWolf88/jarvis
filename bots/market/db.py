@@ -327,6 +327,14 @@ def latest_signal_date():
         return conn.execute("SELECT MAX(trade_date) FROM market_signal").fetchone()[0]
 
 
+# 추가
+def signal_date_before(trade_date: str):
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT MAX(trade_date) FROM market_signal WHERE trade_date<?", (_normalize_date(trade_date),)
+        ).fetchone()[0]
+
+
 def get_market_signal(trade_date: str):
     with get_conn() as conn:
         row = conn.execute(

@@ -6,8 +6,15 @@
 프로젝트의 실제 전송 함수명이 다르면 send_telegram_message import 경로만 교체하면 됨.
 """
 import json
+import logging  # 추가
 
-from . import db, templates
+import requests  # 추가
+import yaml  # 추가
+
+from . import config, db, table, templates  # 수정
+
+logger = logging.getLogger(__name__)  # 추가
+CAPTION_LIMIT = 1024  # 추가: 텔레그램 사진 설명 길이 제한
 
 
 class NotifyError(Exception):
@@ -48,11 +55,62 @@ def build_message(trade_date: str) -> str:
         )
 
 
+# 추가
+def build_report(trade_date: str):
+    """(글, 표 그림 PNG). 그림을 못 만들면 (전체 글자 브리핑, None)."""
+    full = build_message(trade_date)
+    day = db.normalize_date(trade_date)
+    row = db.get_market_signal(day)
+    detail = json.loads(row["detail"] or "{}")
+    image = table.render(day, row, detail)
+    if image is None:
+        return full, None
+    try:
+        return templates.render_explanation(day, row, detail), image
+    except Exception:
+        logger.exception("해설 생성 실패")
+        return full, None
+
+
+# 추가
+def send_telegram(text: str, image: bytes = None) -> bool:
+    """config.yaml 의 telegram 설정으로 발송. 토큰이 든 URL·예외 내용은 로그에 남기지 않는다."""
+    with open(config.CONFIG_YAML, encoding="utf-8") as f:
+        telegram = (yaml.safe_load(f) or {}).get("telegram") or {}
+    chats = telegram.get("allow_from") or []
+    if not telegram.get("token") or not chats:
+        logger.error("config.yaml 에 telegram token 또는 allow_from 없음")
+        return False
+    base = f"https://api.telegram.org/bot{telegram['token']}/"
+
+    def post(method, **kwargs) -> bool:
+        try:
+            res = requests.post(base + method, timeout=config.SEND_TIMEOUT, **kwargs)
+        except requests.RequestException as e:
+            logger.error("텔레그램 %s 실패: %s", method, type(e).__name__)
+            return False
+        if res.status_code != 200:
+            logger.error("텔레그램 %s 실패: HTTP %s", method, res.status_code)
+        return res.status_code == 200
+
+    ok = True
+    for chat in chats:
+        if image:
+            fits = len(text) <= CAPTION_LIMIT
+            sent = post("sendPhoto", data={"chat_id": str(chat), **({"caption": text} if fits else {})},
+                        files={"photo": ("market.png", image, "image/png")})
+            if sent and fits:
+                continue
+        ok = post("sendMessage", json={"chat_id": str(chat), "text": text[:4096]}) and ok  # 그림 실패 시 글은 보낸다
+    return ok
+
+
 def run(trade_date: str, send_fn):
-    """send_fn(text: str) -> None : 기존 jarvis telegram_bot.py의 전송 함수를 주입받아 사용."""
-    message = build_message(trade_date)
+    """send_fn(text, image=None) -> bool : 발송 함수를 주입받아 사용."""
+    # 삭제: message = build_message(trade_date)
+    message, image = build_report(trade_date)  # 추가
     # 삭제: send_fn(message)
-    if send_fn(message) is False:  # 추가: 발송에 실패하면 완료로 기록하지 않음
+    if send_fn(message, image) is False:  # 추가: 발송에 실패하면 완료로 기록하지 않음
         raise NotifyError("텔레그램 발송 실패")
     db.set_market_flow_status(trade_date, "notified")
     return message
