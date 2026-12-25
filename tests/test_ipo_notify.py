@@ -11,12 +11,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests  # noqa: E402
 
-from bots.ipo import config, db, dart_parse, notify, score  # noqa: E402
+from bots.ipo import card, config, db, dart_parse, notify, score  # noqa: E402
 
 TOKEN = "123456:secret-token"
 ITEMS = {k: {"weight": 20, "full": 20, "half": 10, "high_is_good": True} for k in score.ITEMS}
 SHOWN = {"use_grade": True}
 HIDDEN = {"use_grade": False}
+GRADE_ONLY = {"use_grade": False, "grade_ok": True, "range_ok": False}
 
 
 def rules(final):
@@ -56,6 +57,19 @@ class NotifyTest(unittest.TestCase):
             self.assertNotIn(word, text)
         self.assertIn("등급 없음", text)
 
+    def test_grade_only_hides_range_and_profit(self):
+        text = notify.subscription_text(stock(), PREDICTION, rules(GRADE_ONLY), False, [])  # 20종목이 지나도 시험 중
+        self.assertIn("등급: 주의 (시험 중)", text)
+        for word in ("등급 없음", "+56%", "-13%", "+186%", "예상 수익", "/20"):
+            self.assertNotIn(word, text)
+
+    def test_grade_only_is_recorded_and_listing_alert_is_unchanged(self):
+        self._run(False, final=GRADE_ONLY)
+        with db.get_conn() as conn:
+            self.assertEqual(1, conn.execute("SELECT grade_shown FROM ipo_prediction").fetchone()[0])
+        row = {**PREDICTION, "name": "가나다", "listing_date": "2026-12-18", "offer_price": 10000}
+        self.assertNotIn("등급", notify.listing_text(row, {}, GRADE_ONLY["use_grade"]))
+
     def test_passed_validation_shows_grade_and_profit(self):
         text = notify.subscription_text(stock(), PREDICTION, rules(SHOWN), True, [])
         for word in ("주의 (시험 중)", "-13%~+186%", "9,220", "-4,640", "35,200"):  # 설계 7.1 예시 값
@@ -91,6 +105,53 @@ class NotifyTest(unittest.TestCase):
         self._run(False)
         with db.get_conn() as conn:
             self.assertEqual([(-99,)], [tuple(r) for r in conn.execute("SELECT low FROM ipo_prediction")])
+
+    def test_card_sent_once_with_text_fallback(self):
+        ok, bad = mock.Mock(status_code=200), mock.Mock(status_code=500)
+        self.assertEqual(2, self._run(True, [bad, bad], GRADE_ONLY))  # 그림 실패 → 글자도 실패
+        self.assertEqual(2, self._run(True, [bad, ok], GRADE_ONLY))   # 그림 실패 → 글자 성공
+        self.assertEqual(0, self._run(True, [], GRADE_ONLY))
+
+    def test_card_success_sends_only_two_photos(self):
+        self.assertEqual(2, self._run(True, [mock.Mock(status_code=200)] * 2, GRADE_ONLY))
+
+    def test_second_photo_failure_sends_text(self):
+        ok, bad = mock.Mock(status_code=200), mock.Mock(status_code=500)
+        with mock.patch.object(notify.requests, "post", side_effect=[ok, bad, ok]) as post:
+            self.assertTrue(notify.send("전체 글", [b"1", b"2"], "설명"))
+        photo1, photo2, text = post.call_args_list
+        self.assertEqual(("설명", "false"), (photo1[1]["data"]["caption"], photo1[1]["data"]["disable_notification"]))
+        self.assertEqual(("", "true"), (photo2[1]["data"]["caption"], photo2[1]["data"]["disable_notification"]))
+        self.assertIn("전체 글", text[1]["json"]["text"])
+
+    def test_card_token_is_not_logged(self):
+        error = requests.ConnectionError(f"https://api.telegram.org/bot{TOKEN}/sendPhoto")
+        with mock.patch.object(notify.requests, "post", side_effect=error), self.assertLogs(notify.logger) as logs:
+            self.assertFalse(notify.send("x", [b"png"], "c"))
+        self.assertNotIn(TOKEN, "".join(logs.output))
+
+    def test_card_values_match_text_alert(self):
+        s = stock()
+        similar = [{"name": "가", "cap": 1041.0, "open_ret": -0.3, "close_ret": 33.0}]
+        data = notify.card_data(s, {**PREDICTION, "similar": similar}, rules(GRADE_ONLY))
+        text = notify.subscription_text(s, {**PREDICTION, "similar": similar}, rules(GRADE_ONLY), True, [])
+        self.assertEqual([("1천만원", "4주", "2주", "1주"), ("5천만 · 1억원 *", "14주", "7주", "3주")], data["allot"])
+        for name, value, level in data["items"]:
+            self.assertIn(value.replace(" ", ""), text)
+        self.assertEqual(("가", "1,041억", "0%", "+33%"), data["similar"][0])
+        self.assertIn("7,000주(3,500만원)", data["notes"][0])
+
+    def test_card_draws_missing_and_long_values(self):
+        s = stock(name="아주아주긴이름의테스트종목회사홀딩스", offer_amount=None, ratio=None, lockup=None, float=None,
+                  competition=None, sub_limit=None, deposit_rate=None, sub_end=None)
+        for grade in ("강추", "양호", "보통", "주의", "자료 부족"):
+            pages = card.render(notify.card_data(s, {**PREDICTION, "grade": grade}, rules(GRADE_ONLY)))
+            self.assertEqual([b"\x89PNG"] * 2, [png[:4] for png in pages])
+        caption = notify.card_caption(s, PREDICTION, ["DART"])
+        for word in ("한도 없이", "50%로 가정", "갱신 실패: DART", "주의 (시험 중)"):
+            self.assertIn(word, caption)
+        with mock.patch.object(card, "FONT_PATHS", []), mock.patch.object(card, "FONT_BOLD_PATHS", []):
+            self.assertIsNone(card.render(notify.card_data(s, PREDICTION, rules(GRADE_ONLY))))
 
     def test_token_is_not_logged(self):
         error = requests.ConnectionError(f"https://api.telegram.org/bot{TOKEN}/sendMessage")

@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS ipo_prediction (
     grade_shown      INTEGER NOT NULL,  -- 알림에 등급을 표시했는지 (검증 불합격이면 0)
     created_at       TEXT NOT NULL,
     sent_at          TEXT,
-    listing_date     TEXT,              -- 사용자가 등록한 상장 예정일
+    listing_date     TEXT,              -- 상장 예정일 (KIND 또는 직접 등록)
     listing_sent_at  TEXT,
     PRIMARY KEY (corp_code, rule_version)
 );
@@ -130,6 +130,7 @@ ADDED_COLUMNS = {
                    ("deposit_rate", "REAL"),        # 증거금률 0~1
                    ("prospectus_no", "TEXT"),       # 값을 읽은 투자설명서 접수번호
                    ("dart_note", "TEXT")),          # 읽지 못한 항목과 이유
+    "ipo_prediction": (("listing_manual", "INTEGER"),),  # 추가(2026-12-25): 상장 예정일을 직접 등록했으면 1
     "ipo_float": (("gross_float_pct", "REAL"),),    # 추가(T3): 청약 전 기준 유통비율(%)
 }
 
