@@ -21,6 +21,7 @@ import yaml
 
 from bots.ipo import card  # 추가(2026-12-25): 청약 알림 그림
 from bots.ipo import collect_schedule  # 추가(2026-12-25): KIND 상장 예정일
+from bots.ipo import page  # 추가(2026-12-28): 화면의 공모주 탭
 from bots.ipo import collect_daily, collect_dart, collect_master, config, dart, dart_parse, db, score
 
 logger = logging.getLogger(__name__)
@@ -142,7 +143,19 @@ def grade_only(rules: dict) -> bool:
     return bool(final.get("grade_ok") and not final.get("use_grade"))
 
 
-def subscription_text(s: dict, p: dict, rules: dict, trial: bool, failed: list) -> str:
+# 추가(2026-12-28): 청약 판단과 그 판단의 지난 성적
+def advice_lines(grade: str, track: dict) -> list:
+    name = score.advice(grade)
+    out = [f"청약 판단: {name} (시험 중)"]
+    if name in (track or {}) and track[name][0]:
+        n, down = track[name]
+        out.append(f"2026년부터 상장한 '{name}' {n}종목 중 {down}종목이 시초가 손해")
+    if name == score.CAREFUL:
+        out.append("한다면 최소 수량만")
+    return out
+
+
+def subscription_text(s: dict, p: dict, rules: dict, trial: bool, failed: list, track: dict = None) -> str:
     use_grade = rules["final"] and rules["final"]["use_grade"]
     end = f"~{s['sub_end'][5:]}" if s["sub_end"] and s["sub_end"] != s["sub_start"] else ""
     out = [f"📌 내일 청약: {s['name']} ({s['sub_start'][5:]}{end})"]
@@ -152,6 +165,7 @@ def subscription_text(s: dict, p: dict, rules: dict, trial: bool, failed: list) 
             out.append(f"비슷한 점수 {score.NEIGHBORS}종목: 중앙값 {pct(p['median'])}, 하회 {pct(p['below'], sign=False)}, "
                        f"범위 {pct(p['low'])}~{pct(p['high'])}")
     elif grade_only(rules):  # 추가(2026-12-25)
+        out += advice_lines(p["grade"], track)  # 추가(2026-12-28)
         out.append(f"등급: {p['grade']} (시험 중)")
         out.append("예상 가격은 검증 불합격이라 표시하지 않음")
     else:
@@ -239,9 +253,10 @@ def card_data(s: dict, p: dict, rules: dict) -> dict:
 
 
 # 추가(2026-12-25): 그림 아래에 붙는 글
-def card_caption(s: dict, p: dict, failed: list) -> str:
+def card_caption(s: dict, p: dict, failed: list, track: dict = None) -> str:
     end = f"~{s['sub_end'][5:]}" if s["sub_end"] and s["sub_end"] != s["sub_start"] else ""
-    out = [f"📌 내일 청약: {s['name']} ({s['sub_start'][5:]}{end})", f"등급: {p['grade']} (시험 중)",
+    out = [f"📌 내일 청약: {s['name']} ({s['sub_start'][5:]}{end})",
+           *advice_lines(p["grade"], track), f"등급: {p['grade']} (시험 중)",  # 수정(2026-12-28)
            "예상 가격은 검증 불합격이라 표시하지 않음", "",
            "상·중·하: 2025년까지 상장 종목과 비교, 상이 유리", "닮은 과거 종목: 시총·공모비율 기준, 공모가 대비",
            f"청약 수수료 약 {won(FEE)}원 별도"]
@@ -276,13 +291,14 @@ def remember(conn, s: dict, p: dict, rules: dict):
     """처음 계산한 값만 저장한다"""
     features = {k: {"value": s[k], "points": p["parts"][k]} for k in rules["items"]}
     conn.execute("INSERT INTO ipo_prediction (corp_code, rule_version, name, sub_start, offer_price, features_json, score, "
-                 "grade, low, median, high, grade_shown, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                 "grade, low, median, high, grade_shown, created_at, card_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                  "ON CONFLICT(corp_code, rule_version) DO NOTHING",
                  (s["corp_code"], rules["version"], s["name"], s["sub_start"], s["offer_price"],
                   json.dumps(features, ensure_ascii=False), p["score"], p["grade"], p["low"], p["median"], p["high"],
                   # 삭제: int(bool(rules["final"] and rules["final"]["use_grade"])),
                   int(bool(rules["final"] and rules["final"]["use_grade"]) or grade_only(rules)),  # 수정(2026-12-25)
-                  datetime.now().isoformat(timespec="seconds")))
+                  datetime.now().isoformat(timespec="seconds"),
+                  json.dumps({**card_data(s, p, rules), "url": s["url"]}, ensure_ascii=False)))  # 추가(2026-12-28)
 
 
 def send(text: str, images: list = None, caption: str = "") -> bool:  # 수정(2026-12-25): 그림 추가
@@ -341,6 +357,7 @@ def run(today: date, really: bool, update: bool, store: bool = True) -> int:
     with db.get_conn() as conn:
         db.init_schema(conn)
         known = score.load_stocks(conn)
+        track = score.track(known, rules)[0] if grade_only(rules) else None  # 추가(2026-12-28)
         for s in find_upcoming(conn, today):
             row = conn.execute("SELECT sent_at FROM ipo_prediction WHERE corp_code=? AND rule_version=?",
                                (s["corp_code"], version)).fetchone()
@@ -355,8 +372,8 @@ def run(today: date, really: bool, update: bool, store: bool = True) -> int:
                 conn.commit()
             # 추가(2026-12-25): 등급만 보여 주는 동안 그림으로 보낸다. 범위·예상 수익까지 쓰게 되면 글자 알림을 사용
             images = card.render(card_data(s, p, rules)) if really and grade_only(rules) else None
-            deliver(conn, subscription_text(s, p, rules, sent < TRIAL, failed), "sent_at", s["corp_code"], version, really,
-                    images, card_caption(s, p, failed))  # 수정(2026-12-25)
+            deliver(conn, subscription_text(s, p, rules, sent < TRIAL, failed, track), "sent_at", s["corp_code"], version, really,
+                    images, card_caption(s, p, failed, track))  # 수정(2026-12-25)
             count += 1
         for r in conn.execute("SELECT * FROM ipo_prediction WHERE listing_date=? AND rule_version=? AND "
                               "(listing_sent_at IS NULL OR ?)",
@@ -419,6 +436,14 @@ def track_record(conn) -> str:
     return lines(table, (14, 9, 14, 7, 3, 7, 7)) + "\n" + total
 
 
+# 추가(2026-12-28): 화면 갱신 실패는 알림 결과에 영향을 주지 않는다
+def update_page():
+    try:
+        page.write()
+    except Exception as e:
+        logger.error("공모주 화면 갱신 실패: %s %s", type(e).__name__, e)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--send", action="store_true")
@@ -439,7 +464,12 @@ def main() -> int:
                 print(track_record(conn))
         else:
             # 지난 날짜 시험은 기록을 남기지 않는다 (나중에 계산한 값이 예측 기록에 섞이지 않게)
-            run(args.date or date.today(), args.send, not (args.no_update or args.date), store=args.date is None)
+            # 수정(2026-12-28): 알림이 실패해도 화면은 갱신
+            try:
+                run(args.date or date.today(), args.send, not (args.no_update or args.date), store=args.date is None)
+            finally:
+                if args.send:
+                    update_page()
     except Exception:
         logger.exception("알림 실패")
         return 1

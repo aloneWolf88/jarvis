@@ -130,7 +130,8 @@ ADDED_COLUMNS = {
                    ("deposit_rate", "REAL"),        # 증거금률 0~1
                    ("prospectus_no", "TEXT"),       # 값을 읽은 투자설명서 접수번호
                    ("dart_note", "TEXT")),          # 읽지 못한 항목과 이유
-    "ipo_prediction": (("listing_manual", "INTEGER"),),  # 추가(2026-12-25): 상장 예정일을 직접 등록했으면 1
+    "ipo_prediction": (("card_json", "TEXT"),       # 추가(2026-12-28): 화면에 보여 줄 청약 알림 내용
+                       ("listing_manual", "INTEGER"),),  # 추가(2026-12-25): 상장 예정일을 직접 등록했으면 1
     "ipo_float": (("gross_float_pct", "REAL"),),    # 추가(T3): 청약 전 기준 유통비율(%)
 }
 

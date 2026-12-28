@@ -15,6 +15,12 @@ SHORT = "자료 부족"
 # 위에서부터 적용: (등급, 공모가 하회 비율 상한 %, 시초가 중앙값 하한 %)
 GRADES = (("강추", 5, 80), ("양호", 10, 50), ("보통", 20, None), ("주의", 100, None))
 
+# 추가(2026-12-28): 등급 → 청약 판단. "신중"도 오른 종목이 많아 "하지 말 것"으로 쓰지 않는다
+GOOD, CAREFUL = "청약 추천", "신중"
+ADVICE = {"강추": GOOD, "양호": GOOD, "보통": CAREFUL, "주의": CAREFUL}
+NO_ADVICE = "판정 불가"
+TRACK_FROM = "2026-09-01"     # 그 전(2026-01~08)은 rules.json 의 최종 확인 결과를 그대로 쓴다
+
 ITEMS = {"ratio": "공모금액÷시총", "lockup": "기관 확약 신청", "float": "유통비율",
          "competition": "기관 경쟁률", "mood": "최근 10종목"}
 
@@ -118,6 +124,29 @@ def predict(target: dict, stocks: list, rules: dict) -> dict:
     out.update(below=below, median=median, low=low, high=high,
                grade=grade_of(below, median))
     return out
+
+
+# 추가(2026-12-28)
+def advice(grade: str) -> str:
+    return ADVICE.get(grade, NO_ADVICE)
+
+
+def track(stocks: list, rules: dict) -> tuple:
+    """규칙을 만들 때 쓰지 않은 2026년 이후 상장 종목의 판단별 성적(시초가 기준).
+    ({판단: [종목 수, 손해 종목 수]}, {종목코드: 판단})"""
+    counts = {GOOD: [0, 0], CAREFUL: [0, 0]}
+    for grade, g in ((rules.get("final") or {}).get("grades") or {}).items():
+        if g["n"]:
+            counts[ADVICE[grade]][0] += g["n"]
+            counts[ADVICE[grade]][1] += round(g["n"] * g["below"] / 100)
+    each = {}
+    for s in stocks:
+        if s["listing_date"] and s["listing_date"] >= TRACK_FROM and s["open_ret"] is not None:
+            each[s["code"]] = name = advice(predict(s, stocks, rules)["grade"])
+            if name in counts:
+                counts[name][0] += 1
+                counts[name][1] += s["open_ret"] < 0
+    return counts, each
 
 
 def similar(target: dict, stocks: list) -> list:

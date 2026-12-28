@@ -63,6 +63,15 @@ class NotifyTest(unittest.TestCase):
         for word in ("등급 없음", "+56%", "-13%", "+186%", "예상 수익", "/20"):
             self.assertNotIn(word, text)
 
+    def test_advice_in_text_and_caption(self):
+        track = {"청약 추천": [32, 1], "신중": [22, 10]}
+        for text in (notify.subscription_text(stock(), PREDICTION, rules(GRADE_ONLY), True, [], track),
+                     notify.card_caption(stock(), PREDICTION, [], track)):
+            self.assertIn("청약 판단: 신중 (시험 중)", text)
+            self.assertIn("22종목 중 10종목이 시초가 손해", text)
+        self.assertLess(len(notify.card_caption(stock(), PREDICTION, ["DART"], track)), notify.CAPTION_LIMIT)
+        self.assertNotIn("청약 판단", notify.subscription_text(stock(), PREDICTION, rules(HIDDEN), True, [], track))
+
     def test_grade_only_is_recorded_and_listing_alert_is_unchanged(self):
         self._run(False, final=GRADE_ONLY)
         with db.get_conn() as conn:
