@@ -1,6 +1,7 @@
 import os
 import subprocess  
 import sys  # 추가: 현재 실행 중인 venv 파이썬 경로 사용
+from bots.research.modules import vector  # 추가: 리포트 벡터 검색
 
 class ResearchBot:
 
@@ -54,10 +55,18 @@ class ResearchBot:
         return self._run("--ticker", ticker)
 
     def query(self, query):
+        # 추가: 조건·종목이 없는 질문은 요약 의미 검색 (모델 재적재를 피해 봇 프로세스에서 실행)
+        found = vector.answer(query)
+        if found:
+            return found
         return self._run("--query", query)
 
     def batch(self):
         return self._run("--batch")    
 
     def lookup(self, query):
+        # 추가: 종목명이 아니면 요약 의미 검색
+        found = vector.answer(query)
+        if found:
+            return found
         return self._run("--lookup", query)    

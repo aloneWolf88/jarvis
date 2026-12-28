@@ -74,6 +74,16 @@ def route(text: str):
                 "args": {"name": name} if name else {},   # 추가: name 전달
             }
 
+    # 추가: 날짜 표현 + 리포트 → today/yesterday (금일/금일자/오늘자/오늘 신규/어제자/전일자 등)
+    #       종목명 lookup(3단계)으로 빠지지 않도록 앞에서 처리
+    m = re.match(r"^(오늘|금일|어제|전일)(?:자)?\s*(?:신규\s*)?리포트$", text)
+    if m:
+        return {
+            "domain": "research",
+            "command": "today" if m.group(1) in ("오늘", "금일") else "yesterday",
+            "args": {},
+        }
+
     # 3. 종목 리포트 (기존 "조회" 표현도 하위 호환)
     m = re.match(r"(.+?)\s*(?:리포트|조회)$", text)
     if m:

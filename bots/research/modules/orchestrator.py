@@ -43,6 +43,13 @@ def batch_job():
         logger.error(f"요약(batch2) 단계에서 예외 발생: {str(e)}")
         ok = False
 
+    # 추가: 새 요약을 벡터 색인 (실패해도 알림·배치 결과에는 영향 없음)
+    try:
+        from modules import vector
+        vector.index()
+    except Exception as e:
+        logger.warning(f"벡터 색인 실패: {e}")
+
     # 3. 텔레그램 push — analyzed 잔량까지 일괄 전송 (신규 0이면 내부에서 조용히 종료)
     try:
         sent = notify_new_reports(r2.get("done_ids", []) if r2 else [])

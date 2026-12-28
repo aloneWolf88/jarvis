@@ -5,6 +5,7 @@ LLM 요약 모듈 - Magnitude (Qwen4 35B-A3B) 호출, OpenAI 호환 API
 import json
 import logging
 import os
+import re  # 추가
 
 import yaml
 from openai import OpenAI
@@ -62,6 +63,11 @@ def llm_answer(prompt, temperature=0.7):
 
 
 
+# 추가: 로컬 모델이 섞어 쓰는 중국어 단어 감지 (한 글자 美·中 등은 국내 리포트 표기라 허용)
+CHINESE_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+KOREAN_ONLY_RULE = "\n\n반드시 모든 값을 한국어로 작성하세요. 중국어·일본어 단어를 섞지 마세요."
+
+
 def summarize_report(pdf_text, category):
     if not pdf_text:
         return {}
@@ -99,11 +105,21 @@ def summarize_report(pdf_text, category):
     # 삭제: result = llm_answer(prompt, temperature=0.3)
     # 삭제: return _parse_json(result)
     # 추가: JSON 파싱 실패 시 원문을 로그에 남기고 1회 재요청 (모델이 쉼표/따옴표를 틀리는 경우 대응)
+    prompt += KOREAN_ONLY_RULE  # 추가
+    first = None  # 추가: 중국어가 섞인 1차 결과 (재요청이 실패하면 이것을 사용)
     for attempt, temp in enumerate((0.3, 0.6), start=1):
         result = llm_answer(prompt, temperature=temp)
         try:
-            return _parse_json(result)
+            # 삭제: return _parse_json(result)
+            parsed = _parse_json(result)
+            if attempt == 1 and CHINESE_RE.search(json.dumps(parsed, ensure_ascii=False)):
+                first = parsed
+                logger.info("  🔁 중국어 혼입 - 요약 재요청")
+                continue
+            return parsed or first or parsed
         except ValueError as e:
+            if attempt == 2 and first:  # 추가
+                return first
             logger.warning(f"요약 JSON 파싱 실패 ({attempt}/2회): {e}\n--- LLM 원문 ---\n{(result or '')[:2000]}\n--- 끝 ---")
             if attempt == 2:
                 raise
