@@ -27,7 +27,7 @@ _STOP = {"뭐", "무엇", "어떻게", "알려줘", "알려", "설명", "설명�
 _SUFFIXES = ("에서는", "에서", "으로", "에게", "이란", "이라", "라는", "란", "은", "는", "이", "가", "을", "를",
              "의", "에", "로", "와", "과", "도", "만", "이야", "야", "요", "해줘", "해", "인가", "일까")
 
-_cache = {"sig": None, "sections": [], "books": []}
+_cache = {}
 
 
 def books_dir() -> str:
@@ -82,26 +82,28 @@ def _split_front(text: str):
     return {}, text
 
 
-def _signature(root: str):
+def _signature(root: str, ready_only: bool = True):
     sig = []
     for b in sorted(os.listdir(root)):
         p = os.path.join(root, b)
-        if os.path.isdir(p) and os.path.exists(os.path.join(p, "00_index.md")):
-            sig.append((b, len(os.listdir(p)), int(os.path.getmtime(os.path.join(p, "00_index.md")))))
+        ready = os.path.isfile(os.path.join(p, ".ready"))
+        if os.path.isdir(p) and os.path.exists(os.path.join(p, "00_index.md")) and (ready or not ready_only):
+            sig.append((b, len(os.listdir(p)), int(os.path.getmtime(os.path.join(p, "00_index.md"))), ready))
     return tuple(sig)
 
 
-def load(force: bool = False):
+def load(force: bool = False, ready_only: bool = True):
     """모든 책의 절 목록을 메모리에 적재 (폴더가 바뀌면 자동 재적재)."""
     root = books_dir()
     if not os.path.isdir(root):
         raise FileNotFoundError(f"책 폴더 없음: {root}")
-    sig = _signature(root)
-    if not force and _cache["sig"] == sig:
-        return _cache["sections"], _cache["books"]
+    sig = _signature(root, ready_only=ready_only)
+    cache = _cache.setdefault(ready_only, {"sig": None, "sections": [], "books": []})
+    if not force and cache["sig"] == sig:
+        return cache["sections"], cache["books"]
 
     sections, books = [], []
-    for book, _, _ in sig:
+    for book, *_rest in sig:
         bdir = os.path.join(root, book)
         idx = _parse_index(os.path.join(bdir, "00_index.md"))
         books.append(book)
@@ -132,7 +134,7 @@ def load(force: bool = False):
                 "images": imgs,
                 "body": body, "ns_body": _ns(body),
             })
-    _cache.update(sig=sig, sections=sections, books=books)
+    cache.update(sig=sig, sections=sections, books=books)
     logger.info(f"책 적재: {len(books)}권 {len(sections)}절")
     return sections, books
 
@@ -159,12 +161,29 @@ def query_terms(question: str):
 def detect_books(question: str, books: list):
     """질문에 책 이름(공백 무시, 앞부분 3자 이상)이 있으면 그 책만."""
     q = _ns(question)
+    # 추가: 책 이름 뒤쪽의 연속 단어 묶음도 후보로 만듭니다.
+    suffix_candidates = {}
+    suffix_owners = {}
+    legacy_candidates = {}
+    for book in books:
+        legacy_candidates[book] = {_ns(book), _ns(book.split("_")[-1])}
+        words = [word for part in book.split("_") for word in part.split() if word]
+        suffixes = {_ns("".join(words[start:])) for start in range(1, len(words))}
+        suffixes = {name for name in suffixes if len(name) >= 5}
+        suffix_candidates[book] = suffixes
+        for name in suffixes:
+            suffix_owners.setdefault(name, set()).add(book)
+
+    # 추가: 2권 이상에 겹치는 뒤쪽 묶음은 이름 후보에서 제외합니다.
+    ambiguous_suffixes = {name for name, owners in suffix_owners.items() if len(owners) > 1}
     hit = []
-    for b in books:
-        nb = _ns(b)
-        names = {nb, nb.split("_")[-1]}
+    for book in books:
+        names = legacy_candidates[book] | {
+            name for name in suffix_candidates[book] if name not in ambiguous_suffixes
+        }
+        names.difference_update(ambiguous_suffixes)
         if any(len(n) >= 3 and n in q for n in names):
-            hit.append(b)
+            hit.append(book)
     return hit
 
 

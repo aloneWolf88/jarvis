@@ -1,22 +1,43 @@
 # -*- coding: utf-8 -*-
 """book 봇: 책 검색 → 관련 절 본문을 Qwen4(Magnitude)에 넣어 답변 + 출처(책/쪽) 표시"""
 import logging
+import os  # 추가
 import re
 
+from bots.book import pageimg  # 추가: 원본 쪽 이미지
 from bots.book import search as bsearch
+from bots.book import vector as bvector  # 추가: pgvector 검색
 from bots.research.modules import summarizer
 from bots.research.modules.summarizer import llm_answer
 from bots.vision import chart as vchart  # 추가: 이미지 인코딩 재사용
 
 logger = logging.getLogger(__name__)
 
+# 수정: 텔레그램 가독성 - 결론 + 번호 항목 + 쪽은 별도 줄
+# 삭제: - 핵심을 먼저 말하고, 필요하면 3~6줄로 정리한다. 마크다운 서식은 쓰지 않는다.
+# 삭제: - 근거가 된 쪽은 문장 끝에 (책이름 p.쪽) 형태로 적는다. 쪽은 발췌의 [p.N] 표기를 따른다.
+# 삭제: - 항목은 최대 4개, 항목마다 설명은 짧은 문장 2개 이내(한 문장 60자 안팎)로 쓰고 항목 사이에 빈 줄을 넣는다.
+# 추가: 설명을 이전처럼 길게
 PROMPT = """아래 [발췌]는 투자 책에서 가져온 내용이다. 이 내용만 근거로 질문에 한국어로 답하라.
 
 규칙:
 - 발췌에 없는 내용은 추측하지 말고 "책에서 확인되지 않습니다"라고 답한다.
 - 숫자·고유명사·인용은 발췌 그대로 쓴다.
-- 핵심을 먼저 말하고, 필요하면 3~6줄로 정리한다. 마크다운 서식은 쓰지 않는다.
-- 근거가 된 쪽은 문장 끝에 (책이름 p.쪽) 형태로 적는다. 쪽은 발췌의 [p.N] 표기를 따른다.
+- 마크다운 기호(**, #, - )는 쓰지 않는다. 아래 [형식]을 그대로 따른다.
+- 항목은 최대 4개, 항목마다 설명은 4~6문장으로 자세히 쓴다. 주장, 그렇게 보는 이유, 책에 나온 사례·수치를 함께 풀어 쓴다. 항목 사이에 빈 줄을 넣는다.
+- 쪽은 문장 속에 쓰지 말고 항목 끝의 별도 줄에 적는다. 쪽은 발췌의 [p.N] 표기를 따른다.
+- 한국어로만 쓴다.
+
+[형식]
+💡 (질문에 대한 결론 한 문장)
+
+1️⃣ (소제목, 15자 이내)
+(자세한 설명 4~6문장)
+↳ 책이름 p.쪽
+
+2️⃣ (소제목)
+(자세한 설명 4~6문장)
+↳ 책이름 p.쪽
 
 [발췌]
 {context}
@@ -38,6 +59,7 @@ HELP = (
     "/book 안전마진이 뭐야?\n"
     "/book 단도투자에서 켈리 공식 설명해줘  (책 이름을 넣으면 그 책만 검색)\n"
     "책 심리 투자에서 손절은 어떻게 해?  (텔레그램 일반 메시지는 '책 '으로 시작)\n"
+    "삼원금천비록 p.74~77  → 해당 쪽 원문 보기\n"  # 추가
     "/book 목록  — 등록된 책 보기\n\n"
     "※ 답변은 책 본문 일부를 AI가 요약한 것이라 숫자·인용은 출처 쪽에서 확인하세요."
 )
@@ -126,6 +148,85 @@ def _answer_with_images(prompt: str, images: list) -> str:
         return ""
 
 
+# 추가: "책이름 p.74~77 (보여줘)" → LLM 없이 책 본문을 그대로 보여준다
+# 삭제: _PAGE_Q_RE = re.compile(r"p\.?\s*(\d+)(?:\s*[~\-–]\s*(\d+))?", re.I)
+_PAGE_P_RE = re.compile(
+    r"p\.?\s*(?P<p_start>\d+)(?:\s*[~\-–]\s*(?P<p_end>\d+))?", re.I)
+# 추가: 숫자 범위는 쪽·페이지 접미사가 있을 때만 원문 요청으로 인식합니다.
+_PAGE_Q_RE = re.compile(
+    r"(?P<range_start>\d+)\s*[~\-–]\s*(?P<range_end>\d+)\s*(?:쪽|페이지)"
+    r"|(?P<single_start>\d+)\s*(?:쪽|페이지)", re.I)
+_PAGE_MARK_RE = re.compile(r"^\[p\.(\d+)(?:~(\d+))?\]")
+# 삭제: _PAGE_FILLER_RE = re.compile(r"원문|본문|내용|보여\s*줘|보여\s*주세요|보여|알려\s*줘|페이지|쪽|[《》:.,?!↳]")
+# 추가: 쪽 번호 뒤의 나머지 문장에 질문 신호가 있으면 AI 답변으로 보냅니다.
+_QUESTION_RE = re.compile(r"\?|왜|어떻게|무엇|뭐|뭔|차이|의미|설명|요약|정리|비교|분석|이유|어떤")
+MAX_PAGES = 10
+
+
+def page_text(q: str):
+    """쪽 보기 요청이 아니면 None"""
+    # 추가: p 표기를 우선 탐색해 질문 앞의 연도·횟수 범위가 쪽을 가리지 않게 합니다.
+    m = _PAGE_P_RE.search(q)
+    if not m:
+        m = _PAGE_Q_RE.search(q)
+    if not m:
+        return None
+    sections, books = bsearch.load()
+    only = bsearch.detect_books(q, books)
+    if len(only) != 1:
+        return None
+    book = only[0]
+    rest = re.sub(r"\s+", "", q[:m.start()] + q[m.end():]).lower()
+    # 추가: 공백 정규화한 전체 책 이름과 '_' 뒤쪽 이름을 제거합니다.
+    for name in (book, book.split("_")[-1]):
+        rest = rest.replace(re.sub(r"\s+", "", name).lower(), "")
+    # 삭제: if _PAGE_FILLER_RE.sub("", rest):  # 다른 질문이 붙어 있으면 평소처럼 답변
+    if _QUESTION_RE.search(rest):
+        return None
+    # 추가: p49, 49쪽, 49~50페이지 형식을 같은 범위로 해석합니다.
+    groups = m.groupdict()
+    if groups.get("p_start"):
+        start, end = int(groups["p_start"]), int(groups["p_end"] or groups["p_start"])
+    elif groups.get("range_start"):
+        start, end = int(groups["range_start"]), int(groups["range_end"])
+    else:
+        start = end = int(groups["single_start"])
+    if end < start:
+        start, end = end, start
+    note = ""
+    if end - start >= MAX_PAGES:
+        end = start + MAX_PAGES - 1
+        note = f"\n(한 번에 {MAX_PAGES}쪽까지 보여줍니다)"
+
+    label = f"p.{start}" if start == end else f"p.{start}~{end}"  # 추가
+    parts, images = [], []
+    for s in sections:
+        if s["book"] != book:
+            continue
+        picked = []
+        for block in re.split(r"\n(?=\[p\.)", s["body"]):
+            block = block.strip()
+            mk = _PAGE_MARK_RE.match(block)
+            if not mk:
+                continue
+            a, b = int(mk.group(1)), int(mk.group(2) or mk.group(1))
+            b = max(a, b)  # 추가: [p.78~75] 처럼 끝 쪽이 잘못 적힌 표시는 시작 쪽만 사용
+            if a <= end and b >= start:
+                picked.append(block)
+        if not picked:
+            continue
+        text = "\n\n".join(picked)
+        for im in s["images"]:
+            if os.path.basename(im["path"]) in text:
+                images.append({"path": im["path"], "caption": f"{book} · {im['caption']}"})
+        parts.append(f"■ {s['title']}\n" + bsearch._IMG_RE.sub(r"(그림: \1)", text))
+    if not parts:
+        return f"《{book}》 {label} 본문이 없습니다."
+    images = pageimg.render(book, start, end, sections) or images  # 추가: 원본 쪽 사진 우선
+    out = f"📄 {book} {label} 원문{note}\n\n" + "\n\n".join(parts)
+    return {"text": out, "images": images} if images else out
+
+
 def ask(text: str):
     """str 또는 {"text":..., "images":[{"path","caption"}]} (그림이 있을 때) 반환"""
     q = _strip_prefix(text)
@@ -133,16 +234,24 @@ def ask(text: str):
         return HELP
     if q in ("목록", "책 목록", "list"):
         return list_books()
+    page = page_text(q)  # 추가: 쪽 원문 보기
+    if page is not None:
+        return page
     try:
-        hits, terms, only = bsearch.search(q, top_k=4)
+        # 삭제: hits, terms, only = bsearch.search(q, top_k=4)
+        hits, terms, only = bsearch.search(q, top_k=8)  # 추가: 벡터 결과와 합치기 위해 후보 확대
     except FileNotFoundError as e:
         return f"❌ {e}"
+    # 추가: 키워드 + pgvector 순위 결합 (벡터 검색 실패 시 키워드 결과만 남음)
+    hits, found = bvector.merge(hits, bvector.search(q, only), bsearch.load()[0], top_k=4)
     if not hits:
         return "관련된 내용을 책에서 찾지 못했습니다. 질문에 핵심 단어를 넣어 다시 물어보세요."
 
     parts, src = [], []
     for score, s in hits:
-        parts.append(f"《{s['book']}》 {s['title']} (p.{s['pages']})\n{bsearch.excerpt(s, terms)}")
+        # 삭제: parts.append(f"《{s['book']}》 {s['title']} (p.{s['pages']})\n{bsearch.excerpt(s, terms)}")
+        body = found.get((s["book"], s["file"])) or bsearch.excerpt(s, terms)  # 추가: 벡터가 찾은 조각 우선
+        parts.append(f"《{s['book']}》 {s['title']} (p.{s['pages']})\n{body}")
         src.append(f"  • {s['book']} — {s['title']} (p.{s['pages']})")
     context = "\n\n=====\n\n".join(parts)
 

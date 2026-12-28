@@ -58,3 +58,8 @@ wrapt==2.2.1
 # 추가: faster-whisper GPU(CUDA 12) 실행용
 nvidia-cublas-cu12==12.9.2.10 ; sys_platform == "win32" or sys_platform == "linux"
 nvidia-cuda-nvrtc-cu12==12.9.86 ; sys_platform == "win32" or sys_platform == "linux"
+
+# 추가: 책 벡터 검색 (pgvector)
+psycopg[binary]==3.3.10
+pgvector==0.5.1
+sentence-transformers==6.3.0

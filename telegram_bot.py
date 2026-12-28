@@ -65,7 +65,22 @@ def is_allowed(update: Update) -> bool:
     return str(update.effective_user.id) in ALLOWED
 
 # 추가: '참고한 절' 줄을 탭하면 복사되는 글자(code)로 표시 (텔레그램은 봇이 입력창에 직접 글자를 넣을 수 없음)
+import re  # 추가
 _SRC_MARK = "📖 참고한 절\n"
+
+# 추가: 본문 속 "(책이름 p.쪽)" / "↳ 책이름 p.쪽" 을 별도 줄의 탭 복사(code) 글자로 변환
+_PAGE_REF_RE = re.compile(
+    r"[ \t]*\((?P<a>[^()\n]*?\bp\.\s*\d[^()\n]*)\)(?P<dot>[.。]?)[ \t]*"
+    r"|^[ \t]*↳[ \t]*(?P<b>[^\n]*?\bp\.\s*\d[^\n]*?)[ \t]*$", re.M)
+
+def _page_refs_html(text: str) -> str:
+    def repl(m):
+        ref = (m.group('a') or m.group('b')).replace('《', '').replace('》', '').strip()
+        if m.group('a') is None:
+            return f"↳ <code>{ref}</code>"
+        return f"{m.group('dot') or ''}\n↳ <code>{ref}</code>\n"
+    out = _PAGE_REF_RE.sub(repl, _html.escape(text, quote=False))
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 async def _reply_with_sources(message, text: str, markup=None):  # 수정: markup 추가, 보낸 메시지 목록 반환
     sent = []
@@ -76,7 +91,12 @@ async def _reply_with_sources(message, text: str, markup=None):  # 수정: marku
         return sent
     head, tail = text.split(_SRC_MARK, 1)
     for chunk in _split(head.strip()) if head.strip() else []:
-        sent.append(await message.reply_text(chunk))
+        # 삭제: sent.append(await message.reply_text(chunk))
+        try:  # 추가: 쪽 표시를 탭 복사 글자로 전송
+            sent.append(await message.reply_text(_page_refs_html(chunk), parse_mode="HTML"))
+        except Exception:
+            logger.exception("[book] 본문 HTML 전송 실패, 일반 텍스트로 재전송")
+            sent.append(await message.reply_text(chunk))
     lines = [l.strip().lstrip("•").strip() for l in tail.splitlines() if l.strip()]
     body = "\n".join(f"• <code>{_html.escape(l)}</code>" for l in lines)
     try:
